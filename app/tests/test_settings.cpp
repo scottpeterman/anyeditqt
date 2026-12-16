@@ -930,6 +930,12 @@ TEST(choosing_a_file_that_is_gone_reports_it_and_forgets_it) {
 // the canonical one. Both tests above passed on Linux and failed on the macOS
 // runner, where every QTemporaryDir is under /var.
 TEST(the_recent_menu_finds_a_tab_opened_through_a_symlink) {
+#ifdef Q_OS_WIN
+    // QFile::link makes a .lnk shortcut on Windows, not a directory symlink:
+    // the files cannot be written through it, openPath() fails, and its modal
+    // warning hangs the run. The /private/var case is macOS-only anyway.
+    return;
+#endif
     Sandbox sb;
     Settings s;
     CHECK(s.load(nullptr));
@@ -945,6 +951,12 @@ TEST(the_recent_menu_finds_a_tab_opened_through_a_symlink) {
 }
 
 TEST(a_deleted_file_under_a_symlink_is_still_removed_from_the_list) {
+#ifdef Q_OS_WIN
+    // QFile::link makes a .lnk shortcut on Windows, not a directory symlink:
+    // the files cannot be written through it, openPath() fails, and its modal
+    // warning hangs the run. The /private/var case is macOS-only anyway.
+    return;
+#endif
     Sandbox sb;
     Settings s;
     CHECK(s.load(nullptr));

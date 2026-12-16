@@ -67,6 +67,9 @@ jobs:
     needs: gate
     if: needs.gate.outputs.build == 'true'
     runs-on: ${{ matrix.os }}
+    # A test that pops a modal dialog waits forever on a runner. Normal runs
+    # take 5-10 minutes; this turns a hang into a failure instead of six hours.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -106,7 +109,7 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_WIDGET=ON -DBUILD_PROBES=ON -DACED_BUILD_TESTS=ON "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR"
           cmake --build build --parallel
-          ctest --test-dir build --output-on-failure
+          ctest --test-dir build --output-on-failure --timeout 300
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
@@ -142,7 +145,7 @@ jobs:
           if errorlevel 1 exit /b 1
           cmake --build build --parallel
           if errorlevel 1 exit /b 1
-          ctest --test-dir build --output-on-failure
+          ctest --test-dir build --output-on-failure --timeout 300
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
