@@ -20,6 +20,7 @@
 #include <QMessageBox>
 
 #include "aced/grammar.h"
+#include "app/fileopenrelay.h"
 #include "app/mainwindow.h"
 #include "app/settings.h"
 
@@ -136,6 +137,11 @@ int main(int argc, char **argv) {
     // message ever changes.
     const bool checkOnly = app.arguments().contains("--check");
 
+    // Before anything that can spin an event loop: the message boxes below do,
+    // and a Finder launch delivers its open event into the first one that runs.
+    anyedit::FileOpenRelay relay;
+    app.installEventFilter(&relay);
+
     static aced::Grammar grammar;
     const QString gp = findGrammars();
     if (checkOnly) {
@@ -181,9 +187,12 @@ int main(int argc, char **argv) {
     const QStringList args = app.arguments().mid(1);
     for (const QString &a : args) {
         if (a == "--check") continue;
-        w.openPath(a);
+        w.openExternal(a);
     }
     if (w.tabCount() == 0) w.newTab();
     w.show();
+    // Replays anything that arrived while the window did not exist yet, and
+    // routes everything after this straight to it.
+    relay.attach(&w);
     return app.exec();
 }
