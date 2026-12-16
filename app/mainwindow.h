@@ -111,6 +111,9 @@ private:
     static bool debugEvents();
     void syncEditActions();
     void openRecent(const QString &path);
+    // The tab holding `path`, or -1. Compared by canonical path, so a symlink,
+    // a relative path or macOS's /var vs /private/var all find the same tab.
+    int indexOfFile(const QString &path) const;
 
     aced::Grammar *grammar_;
     Settings *settings_;

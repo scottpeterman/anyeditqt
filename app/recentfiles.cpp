@@ -18,11 +18,21 @@ namespace {
 // file that has since been deleted is still worth remembering and still worth
 // de-duplicating. canonicalFilePath() returns empty for a missing file, which
 // is why it cannot be used alone.
+//
+// FOR A MISSING FILE THE DIRECTORY IS STILL RESOLVED. On macOS /var, /tmp and
+// /etc are symlinks into /private, so a file added as /var/folders/.../a.txt
+// is stored as /private/var/folders/.../a.txt. Once it is deleted, a plain
+// absolute path no longer matches the stored entry and remove() silently did
+// nothing -- the "no longer there" entry stayed in the menu. Every temporary
+// directory on a Mac is under /var, so CI caught it before a user did.
 QString normalise(const QString &path) {
     if (path.isEmpty()) return {};
     const QFileInfo fi(path);
     const QString canon = fi.canonicalFilePath();
-    return canon.isEmpty() ? QDir::cleanPath(fi.absoluteFilePath()) : canon;
+    if (!canon.isEmpty()) return canon;
+    const QString dir = QFileInfo(fi.absolutePath()).canonicalFilePath();
+    if (!dir.isEmpty()) return QDir::cleanPath(dir + "/" + fi.fileName());
+    return QDir::cleanPath(fi.absoluteFilePath());
 }
 
 }  // namespace

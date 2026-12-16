@@ -127,9 +127,16 @@ jobs:
         if: runner.os == 'Windows'
         uses: seanmiddleditch/gha-setup-ninja@v5
 
+      # The Qt tests run on the offscreen platform (ctest sets it). On Windows
+      # that plugin reads fonts with FreeType from QT_QPA_FONTDIR, which
+      # defaults to Qt's own lib/fonts -- not shipped -- so every font resolves
+      # to nothing and the editor-font test fails. Point it at the system's.
+      # Only the tests: the packaged app runs on the windows plugin.
       - name: Build and test (Windows)
         if: runner.os == 'Windows'
         shell: cmd
+        env:
+          QT_QPA_FONTDIR: C:\Windows\Fonts
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_WIDGET=ON -DBUILD_PROBES=ON -DACED_BUILD_TESTS=ON -DCMAKE_PREFIX_PATH=%QT_ROOT_DIR%
           if errorlevel 1 exit /b 1

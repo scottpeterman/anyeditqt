@@ -925,6 +925,39 @@ TEST(choosing_a_file_that_is_gone_reports_it_and_forgets_it) {
     CHECK(w.recentFiles()->isEmpty());
 }
 
+// macOS's /var -> /private/var, reproduced anywhere with a symlinked
+// directory: tabs keep the path they were opened with, the recent list keeps
+// the canonical one. Both tests above passed on Linux and failed on the macOS
+// runner, where every QTemporaryDir is under /var.
+TEST(the_recent_menu_finds_a_tab_opened_through_a_symlink) {
+    Sandbox sb;
+    Settings s;
+    CHECK(s.load(nullptr));
+    QDir(sb.path()).mkdir("real");
+    CHECK(QFile::link(sb.path() + "/real", sb.path() + "/link"));
+    const QStringList files = makeFiles(sb.path() + "/link", 2);
+    anyedit::MainWindow w(nullptr, &s);
+    w.openPath(files[0]);
+    w.openPath(files[1]);
+    w.recentMenu()->actions().at(1)->trigger();
+    CHECK_EQ(w.tabCount(), 2);
+    CHECK(w.currentEditor() == w.editorAt(0));
+}
+
+TEST(a_deleted_file_under_a_symlink_is_still_removed_from_the_list) {
+    Sandbox sb;
+    Settings s;
+    CHECK(s.load(nullptr));
+    QDir(sb.path()).mkdir("real");
+    CHECK(QFile::link(sb.path() + "/real", sb.path() + "/link"));
+    const QStringList files = makeFiles(sb.path() + "/link", 1);
+    anyedit::MainWindow w(nullptr, &s);
+    w.openPath(files[0]);
+    QFile::remove(files[0]);
+    w.recentFiles()->remove(files[0]);
+    CHECK(w.recentFiles()->isEmpty());
+}
+
 TEST(clear_menu_empties_the_list_and_the_file) {
     Sandbox sb;
     Settings s;
