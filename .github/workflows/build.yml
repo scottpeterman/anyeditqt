@@ -1,0 +1,184 @@
+# anyeditqt/.github/workflows/build.yml
+#
+# Build, test and package on Linux, macOS and Windows on every push to main and
+# every pull request; publish a GitHub release when a v* tag is pushed. Same
+# shape as anyfileqt's workflow. Each platform packages with the project's own
+# bundle script, so CI exercises exactly what a person runs by hand:
+#
+#   Linux    cmake + ctest, then scripts/bundle-linux.sh         -> tar.gz
+#   macOS    cmake + ctest, then scripts/bundle-mac.sh --zip     -> zip
+#   Windows  Ninja + ctest, then scripts\bundle-windows.bat --zip -> zip
+#
+# Every bundle script smoke-tests its own package with `anyedit --check` and
+# refuses to package without LICENSE, THIRD_PARTY_NOTICES.md and licenses/.
+#
+# To release: bump project(VERSION) in CMakeLists.txt, commit, tag vX.Y.Z on
+# that commit, and push both together so only the tag's run builds:
+#   git push --atomic origin main vX.Y.Z
+
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+env:
+  QT_VERSION: '6.10.3'
+
+jobs:
+  # A release is a commit on main plus a tag on that same commit: two pushes,
+  # two identical builds. The branch run stands down when its commit carries a
+  # v* tag, and the tag's run builds and publishes. A tag run also checks the
+  # tag against project(VERSION): every artifact name comes from CMakeLists.txt,
+  # so v0.1.2 on a tree still saying 0.1.1 would publish 0.1.1 files under the
+  # 0.1.2 release.
+  gate:
+    name: Decide whether to build
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: check
+        shell: bash
+        run: |
+          build=true
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "branch" ]; then
+            if git ls-remote --tags "https://github.com/${{ github.repository }}" 'v*' | grep -q "^${{ github.sha }}"; then
+              echo "This commit is tagged for release: leaving the build to the tag's run."
+              build=false
+            fi
+          fi
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            version="$(sed -n 's/^project(anyeditqt VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)"
+            if [ "v${version}" != "${{ github.ref_name }}" ]; then
+              echo "::error::tag ${{ github.ref_name }} does not match project(VERSION ${version}) in CMakeLists.txt"
+              exit 1
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.name }}
+    needs: gate
+    if: needs.gate.outputs.build == 'true'
+    runs-on: ${{ matrix.os }}
+    # A test that pops a modal dialog waits forever on a runner. Normal runs
+    # take 5-10 minutes; this turns a hang into a failure instead of six hours.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-22.04
+            qt_arch: linux_gcc_64
+          - name: Windows x64
+            os: windows-2022
+            qt_arch: win64_msvc2022_64
+          - name: macOS arm64
+            os: macos-15
+            qt_arch: clang_64
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: ${{ matrix.qt_arch }}
+          cache: true
+
+      # --- Linux and macOS --------------------------------------------------
+      # Tests in their own build directory: the bundle scripts build Release
+      # with ACED_BUILD_TESTS=OFF into build-linux / build-mac. The Qt tests set
+      # QT_QPA_PLATFORM=offscreen themselves, so no Xvfb.
+      - name: Build and test (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_WIDGET=ON -DBUILD_PROBES=ON -DACED_BUILD_TESTS=ON "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR"
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure --timeout 300
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: bash scripts/bundle-linux.sh --qt "$QT_ROOT_DIR"
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: bash scripts/bundle-mac.sh --qt "$QT_ROOT_DIR" --zip
+
+      # --- Windows ----------------------------------------------------------
+      # Developer Command Prompt environment: bundle-windows.bat needs
+      # %VCToolsRedistDir% to find the MSVC runtime, and only vcvars sets it.
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Set up Ninja
+        if: runner.os == 'Windows'
+        uses: seanmiddleditch/gha-setup-ninja@v5
+
+      # The Qt tests run on the offscreen platform (ctest sets it). On Windows
+      # that plugin reads fonts with FreeType from QT_QPA_FONTDIR, which
+      # defaults to Qt's own lib/fonts -- not shipped -- so every font resolves
+      # to nothing and the editor-font test fails. Point it at the system's.
+      # Only the tests: the packaged app runs on the windows plugin.
+      - name: Build and test (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          QT_QPA_FONTDIR: C:\Windows\Fonts
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_WIDGET=ON -DBUILD_PROBES=ON -DACED_BUILD_TESTS=ON -DCMAKE_PREFIX_PATH=%QT_ROOT_DIR%
+          if errorlevel 1 exit /b 1
+          cmake --build build --parallel
+          if errorlevel 1 exit /b 1
+          ctest --test-dir build --output-on-failure --timeout 300
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: scripts\bundle-windows.bat --qt %QT_ROOT_DIR% --zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: AnyEdit-${{ runner.os }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v3
+        with:
+          name: AnyEdit ${{ github.ref_name }}
+          files: dist/*
+          generate_release_notes: true

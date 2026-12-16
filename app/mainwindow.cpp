@@ -140,21 +140,25 @@ void MainWindow::openPath(const QString &path) {
     refreshStatus();
 }
 
-void MainWindow::openExternal(const QString &path) {
-    // Same file already in a tab: focus it. Canonical paths, so a symlink or a
-    // relative argv entry matches the tab it refers to. macOS can also deliver
-    // a command-line file a second time as an open event; this absorbs that.
+int MainWindow::indexOfFile(const QString &path) const {
     const QString canon = QFileInfo(path).canonicalFilePath();
-    if (!canon.isEmpty()) {
-        for (int i = 0; i < tabCount(); ++i) {
-            const QString p = pathAt(i);
-            if (!p.isEmpty() && QFileInfo(p).canonicalFilePath() == canon) {
-                tabs_->setCurrentIndex(i);
-                raise();
-                activateWindow();
-                return;
-            }
-        }
+    if (canon.isEmpty()) return -1;
+    for (int i = 0; i < tabCount(); ++i) {
+        const QString p = pathAt(i);
+        if (!p.isEmpty() && QFileInfo(p).canonicalFilePath() == canon) return i;
+    }
+    return -1;
+}
+
+void MainWindow::openExternal(const QString &path) {
+    // Same file already in a tab: focus it. macOS can also deliver a
+    // command-line file a second time as an open event; this absorbs that.
+    const int existing = indexOfFile(path);
+    if (existing >= 0) {
+        tabs_->setCurrentIndex(existing);
+        raise();
+        activateWindow();
+        return;
     }
 
     // A cold launch from Finder runs main() with no arguments, which creates
@@ -533,11 +537,15 @@ void MainWindow::rebuildRecentMenu() {
 void MainWindow::openRecent(const QString &path) {
     // Already open: go to that tab rather than opening a second copy of the
     // same file and letting the two disagree about what is on disk.
-    for (int i = 0; i < tabs_->count(); ++i) {
-        if (pathAt(i) == path) {
-            tabs_->setCurrentIndex(i);
-            return;
-        }
+    //
+    // By canonical path, not string equality: the recent list stores canonical
+    // paths and a tab stores the path it was opened with. On macOS those differ
+    // for anything under /var or /tmp (symlinks into /private), and the string
+    // compare opened a second tab on the same file.
+    const int existing = indexOfFile(path);
+    if (existing >= 0) {
+        tabs_->setCurrentIndex(existing);
+        return;
     }
     if (!QFileInfo::exists(path)) {
         // Dropped, not just reported. Leaving a dead entry in the list means
