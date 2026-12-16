@@ -140,6 +140,41 @@ void MainWindow::openPath(const QString &path) {
     refreshStatus();
 }
 
+void MainWindow::openExternal(const QString &path) {
+    // Same file already in a tab: focus it. Canonical paths, so a symlink or a
+    // relative argv entry matches the tab it refers to. macOS can also deliver
+    // a command-line file a second time as an open event; this absorbs that.
+    const QString canon = QFileInfo(path).canonicalFilePath();
+    if (!canon.isEmpty()) {
+        for (int i = 0; i < tabCount(); ++i) {
+            const QString p = pathAt(i);
+            if (!p.isEmpty() && QFileInfo(p).canonicalFilePath() == canon) {
+                tabs_->setCurrentIndex(i);
+                raise();
+                activateWindow();
+                return;
+            }
+        }
+    }
+
+    // A cold launch from Finder runs main() with no arguments, which creates
+    // the untitled tab, and the open event arrives after. Without this the
+    // file opens beside an empty tab nobody asked for.
+    acedqt::EditorWidget *pristine = nullptr;
+    if (tabCount() == 1 && pathAt(0).isEmpty()) {
+        auto *ed = editorAt(0);
+        if (ed && !ed->isModified() && ed->text().isEmpty()) pristine = ed;
+    }
+
+    const int before = tabCount();
+    openPath(path);
+    if (tabCount() > before && pristine) closeTab(tabs_->indexOf(pristine));
+
+    if (isMinimized()) showNormal();
+    raise();
+    activateWindow();
+}
+
 void MainWindow::newTab() {
     auto *ed = newEditor();
     state_[ed] = TabState{};

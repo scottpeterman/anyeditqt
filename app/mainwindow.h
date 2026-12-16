@@ -53,6 +53,12 @@ public:
     QMenu *prepareContextMenu(const QPoint &viewportPos);
 
     void openPath(const QString &path);
+    // A file handed over from outside: the command line, or a macOS
+    // QFileOpenEvent (Finder, Dock, `open`, another app's Open With). Unlike
+    // openPath() it focuses a tab that already has the file rather than
+    // opening a second copy, replaces a lone untouched untitled tab, and
+    // brings the window forward. See app/fileopenrelay.h.
+    void openExternal(const QString &path);
     void newTab();
 
     // For tests and for the screenshot harness.

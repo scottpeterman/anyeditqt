@@ -19,6 +19,7 @@ add_library(anyedit_app STATIC
     settings.h
     theme.h
     mainwindow.h
+    fileopenrelay.h
     preferencesdialog.h
     recentfiles.h
     findbar.h
@@ -124,7 +125,7 @@ set_target_properties(anyedit PROPERTIES
 if(ACED_BUILD_TESTS)
     add_executable(anyedit_tests tests/test_settings.cpp tests/test_find.cpp
                              tests/test_language.cpp tests/test_editmenu.cpp
-                             tests/test_notices.cpp)
+                             tests/test_notices.cpp tests/test_fileopen.cpp)
     target_link_libraries(anyedit_tests PRIVATE anyedit_app)
     target_include_directories(anyedit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
     target_compile_definitions(anyedit_tests PRIVATE
