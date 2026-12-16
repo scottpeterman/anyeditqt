@@ -8,6 +8,7 @@
 #   ./scripts/bundle-mac.sh
 #   ./scripts/bundle-mac.sh --qt ~/Qt/6.10.3/macos
 #   ./scripts/bundle-mac.sh --arch x86_64
+#   ./scripts/bundle-mac.sh --sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
 #   ./scripts/bundle-mac.sh --install
 #   ./scripts/bundle-mac.sh --sign "Developer ID Application: ..." --dmg
 #   ./scripts/bundle-mac.sh --zip
@@ -56,6 +57,7 @@ MAKE_ZIP=0
 INSTALL=0
 TARGET="anyedit"
 ARCH="$(uname -m)"
+SDK="${SDKROOT:-}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -65,12 +67,14 @@ while [[ $# -gt 0 ]]; do
         --target=*) TARGET="${1#*=}"; shift ;;
         --arch) ARCH="$2"; shift 2 ;;
         --arch=*) ARCH="${1#*=}"; shift ;;
+        --sdk) SDK="$2"; shift 2 ;;
+        --sdk=*) SDK="${1#*=}"; shift ;;
         --sign) SIGN_ID="$2"; shift 2 ;;
         --dmg) MAKE_DMG=1; shift ;;
         --zip) MAKE_ZIP=1; shift ;;
         --install) INSTALL=1; shift ;;
         --build-dir) BUILD_DIR="$2"; shift 2 ;;
-        -h|--help) sed -n '3,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '3,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -100,6 +104,60 @@ if [[ -n "${QTPREFIX}" ]]; then
      directory holding bin/, lib/ and include/ -- e.g. ~/Qt/6.10.3/macos."
 fi
 
+# --- SDK -------------------------------------------------------------------
+#
+# THE DEFAULT SDK CAN BE ONE THIS LINKER CANNOT READ. A Command Line Tools
+# update dropped MacOSX27.0.sdk beside MacOSX26.5.sdk and pointed MacOSX.sdk at
+# it, and the ld that shipped alongside rejects its .tbd stubs:
+#
+#   ld: tapi error: malformed file
+#   .../MacOSX27.0.sdk/usr/lib/libSystem.B.tbd:4:20: error: unknown architecture
+#                      arm64e.x1-macos, arm64e.x1-maccatalyst ]
+#
+# CMake reports that as "the C compiler is not able to compile a simple test
+# program", which points at the compiler and not at the SDK. So the SDK is
+# chosen by LINKING something against it: --sdk or $SDKROOT if given (and an
+# error if that one does not link), otherwise xcrun's default, otherwise the
+# newest versioned MacOSX*.sdk beside it that does. The newest that WORKS, not
+# the newest: the broken one is always the newest.
+SDK_PROBE="$(mktemp -d)"
+printf 'int main(void){return 0;}\n' > "${SDK_PROBE}/t.c"
+sdk_links() {
+    [[ -d "$1" ]] || return 1
+    SDKROOT="$1" /usr/bin/cc -arch "${ARCH}" -isysroot "$1" "${SDK_PROBE}/t.c" \
+        -o "${SDK_PROBE}/t" >/dev/null 2>&1
+}
+if [[ -n "${SDK}" ]]; then
+    sdk_links "${SDK}" || die "SDK ${SDK} cannot link a trivial ${ARCH} program with $(xcrun -f ld 2>/dev/null || echo ld)"
+else
+    DEFAULT_SDK="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
+    if [[ -n "${DEFAULT_SDK}" ]] && sdk_links "${DEFAULT_SDK}"; then
+        SDK="${DEFAULT_SDK}"
+    else
+        SDK_DIRS=()
+        [[ -n "${DEFAULT_SDK}" ]] && SDK_DIRS+=("$(dirname "${DEFAULT_SDK}")")
+        SDK_DIRS+=(/Library/Developer/CommandLineTools/SDKs)
+        XCODE_DEV="$(xcode-select -p 2>/dev/null || true)"
+        [[ -n "${XCODE_DEV}" ]] && SDK_DIRS+=("${XCODE_DEV}/Platforms/MacOSX.platform/Developer/SDKs")
+        for d in "${SDK_DIRS[@]}"; do
+            [[ -d "${d}" ]] || continue
+            for name in $(ls -1 "${d}" 2>/dev/null | grep -E '^MacOSX[0-9]+(\.[0-9]+)*\.sdk$' | sort -Vr); do
+                if sdk_links "${d}/${name}"; then SDK="${d}/${name}"; break 2; fi
+                say "skipping ${d}/${name}: cannot link against it"
+            done
+        done
+        [[ -n "${SDK}" ]] || die "no macOS SDK links a trivial ${ARCH} program.
+     Tried ${DEFAULT_SDK:-the xcrun default} and every MacOSX*.sdk beside it.
+     Reinstall the Command Line Tools, or pass --sdk."
+        say "default SDK ${DEFAULT_SDK:-?} does not link; using ${SDK}"
+    fi
+fi
+rm -rf "${SDK_PROBE}"
+# Exported as well as passed to CMake: /usr/bin/cc is an xcrun shim that reads
+# SDKROOT, and macdeployqt runs otool and install_name_tool through it.
+export SDKROOT="${SDK}"
+echo "==> SDK ${SDK}"
+
 VERSION="$(sed -n 's/^project(anyeditqt VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)"
 [[ -n "${VERSION}" ]] || die "could not read the version out of CMakeLists.txt"
 [[ -f grammars/grammars.json ]] \
@@ -123,6 +181,17 @@ if [[ -f "${BUILD_DIR}/CMakeCache.txt" ]]; then
     fi
 fi
 
+# A failed or earlier configure caches CMAKE_OSX_SYSROOT and the compiler
+# checks made against it. Changing the SDK under an existing cache reuses
+# those checks, so a build directory made against another SDK is wiped.
+if [[ -f "${BUILD_DIR}/CMakeCache.txt" ]]; then
+    CACHED_SDK="$(sed -n 's/^CMAKE_OSX_SYSROOT:[A-Z]*=//p' "${BUILD_DIR}/CMakeCache.txt")"
+    if [[ "${CACHED_SDK}" != "${SDK}" ]]; then
+        say "${BUILD_DIR} was configured against SDK ${CACHED_SDK:-?}; wiping it"
+        rm -rf "${BUILD_DIR}"
+    fi
+fi
+
 say "building ${VERSION} into ${BUILD_DIR}"
 # A cached Qt6_DIR beats -DCMAKE_PREFIX_PATH and says nothing about it, so a
 # build directory configured against a different Qt is wiped rather than reused.
@@ -139,7 +208,8 @@ fi
 # not reach a build directory that already exists.
 CMAKE_ARGS=(-DCMAKE_BUILD_TYPE=Release -DBUILD_WIDGET=ON -DBUILD_PROBES=ON
             -DACED_BUILD_TESTS=OFF
-            "-DCMAKE_OSX_ARCHITECTURES=${ARCH}")
+            "-DCMAKE_OSX_ARCHITECTURES=${ARCH}"
+            "-DCMAKE_OSX_SYSROOT=${SDK}")
 # NOT -DCMAKE_MACOSX_BUNDLE=ON. That variable applies to every executable
 # created after it is set, so render_probe -- a command line tool that takes a
 # source file and writes a PNG -- became build-mac/tools/render_probe.app, and
