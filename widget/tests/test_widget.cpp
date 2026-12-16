@@ -386,6 +386,45 @@ int pixelsInColour(const QImage &img, const QColor &want, int tolerance = 40) {
     return n;
 }
 
+// Like pixelsInColour, but only where `img` differs from `base`, the same
+// editor with an empty buffer. That takes the gutter's own ink -- the line
+// number -- out of the count, leaving only what the text put down.
+//
+// WHAT IS LEFT STILL HAS GUTTER GREY IN IT, and that is not the bug. Glyph
+// edges are antialiased from background to foreground, and the gutter grey
+// sits on that ramp, so every glyph contributes some. How much depends on the
+// font and the rasteriser: with DejaVu Sans Mono on the offscreen platform
+// (Linux CI, the sandbox) correctly drawn text measured 224 px of foreground
+// against 190 of grey, and the old "fg > gutter * 2" failed with nothing
+// wrong. The regression draws the text IN gutter grey, which leaves almost no
+// pixel within tolerance of the foreground, so the floor on fg is the check
+// that catches it; "fg > gutter" only says the text is not mostly grey.
+int textPixelsInColour(const QImage &img, const QImage &base, const QColor &want,
+                       int tolerance = 40) {
+    int n = 0;
+    for (int y = 0; y < img.height(); ++y) {
+        for (int x = 0; x < img.width(); ++x) {
+            const QColor c = img.pixelColor(x, y);
+            if (c == base.pixelColor(x, y)) continue;
+            const int d = std::abs(c.red() - want.red()) + std::abs(c.green() - want.green())
+                          + std::abs(c.blue() - want.blue());
+            if (d <= tolerance) ++n;
+        }
+    }
+    return n;
+}
+
+QImage grabEmpty(const Palette &p) {
+    auto *ed = makeEditor("");
+    ed->setEditorPalette(p);
+    ed->setShowLineNumbers(true);
+    ed->setHighlightCurrentLine(false);
+    ed->resize(500, 120);
+    const QImage img = ed->grab().toImage();
+    delete ed;
+    return img;
+}
+
 TEST(plain_text_with_no_grammar_is_drawn_in_the_palette_foreground) {
     // REGRESSION. With no tokenizer there are no QTextCharFormat runs, so
     // QTextLayout::draw() colours the text with whatever pen the painter is
@@ -404,17 +443,17 @@ TEST(plain_text_with_no_grammar_is_drawn_in_the_palette_foreground) {
     ed->setHighlightCurrentLine(false);
     ed->resize(500, 120);
     const QImage img = ed->grab().toImage();
+    const QImage base = grabEmpty(dark);
 
-    const int fg = pixelsInColour(img, dark.foreground());
-    const int gutter = pixelsInColour(img, dark.gutterForeground());
+    const int fg = textPixelsInColour(img, base, dark.foreground());
+    const int gutter = textPixelsInColour(img, base, dark.gutterForeground());
     std::fprintf(stderr, "    plain text: %d px in foreground, %d in gutter grey\n",
                  fg, gutter);
-    // The text is far longer than the one line number beside it, so most of
-    // the ink has to be the foreground colour. The threshold is a floor on
-    // "there is real text here", not a pixel count to tune: with the bug it is
-    // zero, and the gutter comparison is what actually fails then.
+    // The threshold is a floor on "there is real text here", not a pixel count
+    // to tune: with the bug the text is gutter grey and fg is close to zero.
+    // See textPixelsInColour for why the gutter comparison is only fg > gutter.
     CHECK(fg > 50);
-    CHECK(fg > gutter * 2);
+    CHECK(fg > gutter);
     delete ed;
 }
 
@@ -426,11 +465,12 @@ TEST(the_same_holds_in_the_light_theme) {
     ed->setHighlightCurrentLine(false);
     ed->resize(500, 120);
     const QImage img = ed->grab().toImage();
-    const int fg = pixelsInColour(img, light.foreground());
-    const int gutter = pixelsInColour(img, light.gutterForeground());
+    const QImage base = grabEmpty(light);
+    const int fg = textPixelsInColour(img, base, light.foreground());
+    const int gutter = textPixelsInColour(img, base, light.gutterForeground());
     std::fprintf(stderr, "    light theme: %d px in foreground, %d in gutter grey\n", fg, gutter);
     CHECK(fg > 50);
-    CHECK(fg > gutter * 2);
+    CHECK(fg > gutter);
     delete ed;
 }
 
