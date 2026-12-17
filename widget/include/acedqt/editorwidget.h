@@ -19,6 +19,7 @@
 #include <QAbstractScrollArea>
 #include <QPointF>
 #include <QFont>
+#include <QColor>
 #include <memory>
 #include <vector>
 
@@ -30,6 +31,8 @@ class Document;
 class Grammar;
 class UndoManager;
 }  // namespace aced
+
+class QPainter;
 
 namespace acedqt {
 
@@ -138,6 +141,66 @@ public:
     void clearSearchMatches();
     int searchMatchCount() const;
 
+    // --- line markers and row highlights -----------------------------------
+    //
+    // Per-row decorations a host owns: breakpoints and the execution arrow for
+    // a debugger, later bookmarks or diagnostics. The widget paints them and
+    // keeps them on the right row; it does not decide what they mean.
+    //
+    // Each one sits on an aced::Anchor at column 0 with insertRight = true, so
+    // Enter at the start of a marked row carries the marker down with the text,
+    // and edits above it renumber it for free. A removal that spans the marked
+    // row collapses the anchor to the start of the removed range -- two
+    // markers can end up on one row that way, which is why lineMarkerRows()
+    // de-duplicates.
+    //
+    // setText() and openFile() clear both, because the anchors would otherwise
+    // collapse onto row 0. A host that keeps breakpoints across a reload puts
+    // them back afterwards.
+    enum class LineMarker {
+        Breakpoint,            // filled dot
+        DisabledBreakpoint,    // filled dot in the gutter foreground colour
+        UnverifiedBreakpoint,  // hollow ring: set, but not bound by the adapter
+        ExecutionPoint,        // arrow, painted over any breakpoint on its row
+    };
+    Q_ENUM(LineMarker)
+
+    // The lane is a column at the far left of the gutter, off by default so
+    // that turning it on is the host's decision: it widens the gutter and moves
+    // the text, which an editor nobody debugs in should not do. Markers can be
+    // added while it is hidden; they are kept and appear when it is shown.
+    void setMarkerLaneVisible(bool on);
+    bool markerLaneVisible() const;
+
+    // Returns an id > 0, or 0 if `row` is out of range. Ids are never reused
+    // within one widget.
+    int addLineMarker(int row, LineMarker kind);
+    bool removeLineMarker(int id);
+    bool setLineMarkerKind(int id, LineMarker kind);
+    void clearLineMarkers();
+    void clearLineMarkers(LineMarker kind);
+    // Current row of a marker, -1 for an unknown id.
+    int lineMarkerRow(int id) const;
+    // Ids on a row, in the order they were added.
+    std::vector<int> lineMarkersOnRow(int row) const;
+    // Rows carrying at least one marker of `kind`, sorted and de-duplicated.
+    // This is the list a debugger sends as setBreakpoints.
+    std::vector<int> lineMarkerRows(LineMarker kind) const;
+    int lineMarkerCount() const;
+
+    // A background band across the text area of a row, under the selection
+    // and search bands and over the current-line band. Anchored exactly like a
+    // marker. Returns an id > 0, or 0 if `row` is out of range.
+    int addRowHighlight(int row, const QColor &color);
+    bool removeRowHighlight(int id);
+    void clearRowHighlights();
+    int rowHighlightRow(int id) const;
+
+    // The row whose marker lane is under a viewport point, or -1: the lane is
+    // hidden, the point is outside it, beside a continuation line, or below
+    // the last row.
+    int markerLaneRowAt(const QPointF &pt) const;
+
     void copy();
     void cut();
     void paste();
@@ -171,6 +234,15 @@ Q_SIGNALS:
     void selectionChanged(bool hasSelection);
     void modifiedChanged(bool modified);
     void foldsChanged();
+    // A left press in the marker lane. The press does not move the caret or
+    // start a selection; what it means is the host's call (toggle a
+    // breakpoint, usually). Right-click in the lane still arrives as
+    // contextMenuRequested(); markerLaneRowAt() answers which row it was.
+    void markerLaneClicked(int row, Qt::KeyboardModifiers modifiers);
+    // A marker was added, removed, re-kinded, cleared, or moved to another row
+    // by an edit. Not emitted for edits that leave every marker's row alone,
+    // so connecting a "re-send breakpoints" handler to it is cheap.
+    void lineMarkersChanged();
     // Right-click, or the Menu key. Both positions, because they answer
     // different questions and deriving one from the other is where this goes
     // wrong: `viewportPos` is what positionForPoint() takes, and `globalPos`
@@ -215,6 +287,8 @@ private:
     // Pointer shape for a viewport point: I-beam over text, arrow over the
     // gutter, hand over a fold marker.
     void updateHoverShape(const QPointF &pt);
+    // The marker lane for one row: `mask` has a bit per LineMarker present.
+    void paintLineMarkers(QPainter &p, unsigned mask, int lane, qreal y, qreal lh) const;
     // Emit cursorMoved() if the caret is not where `before` says it was.
     void emitIfCursorMoved(aced::Position before);
     // Scoped form of the above, declared at the top of anything that can move

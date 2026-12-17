@@ -19,6 +19,7 @@
 // repaint() and reported 0ms for months because nothing was being painted;
 // grab() renders into a pixmap and goes through paintEvent for real.
 #include <QApplication>
+#include <functional>
 #include <QImage>
 #include <cmath>
 #include <QLineEdit>
@@ -1559,5 +1560,277 @@ TEST(the_fold_shortcut_folds_the_enclosing_block_from_inside_it) {
     key(ed, Qt::Key_BraceLeft, Qt::ControlModifier | Qt::ShiftModifier);
     CHECK(ed->isFolded(1));
     CHECK_EQ(ed->screenLineCount(), before - 2);
+    delete ed;
+}
+
+// --- line markers and row highlights ----------------------------------------
+//
+// The debugger case drives these: breakpoints must stay on their text through
+// edits, a click in the lane must not be a text click, and the host must be
+// able to get a de-duplicated row list to send as setBreakpoints.
+
+namespace {
+
+const char *kTen = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9";
+
+// Centre of the marker lane on a row's first screen line, found by sweeping
+// rather than by restating the widget's width formula.
+QPointF laneHit(EditorWidget *ed, int row) {
+    const qreal lh = ed->lineHeight();
+    const int line = ed->screenLineForRow(row) - ed->verticalScrollBar()->value();
+    const qreal y = line * lh + lh / 2;
+    qreal lo = -1, hi = -1;
+    for (qreal px = 0; px < 200; px += 1.0) {
+        if (ed->markerLaneRowAt(QPointF(px, y)) == row) {
+            if (lo < 0) lo = px;
+            hi = px;
+        }
+    }
+    CHECK(lo >= 0);
+    return QPointF((lo + hi) / 2, y);
+}
+
+void leftPress(EditorWidget *ed, const QPointF &pt) {
+    QMouseEvent press(QEvent::MouseButtonPress, pt, pt, Qt::LeftButton,
+                      Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(ed->viewport(), &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, pt, pt, Qt::LeftButton,
+                        Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(ed->viewport(), &release);
+}
+
+int countSignal(EditorWidget *ed, const std::function<void()> &fn) {
+    int n = 0;
+    auto c = QObject::connect(ed, &EditorWidget::lineMarkersChanged, [&n] { ++n; });
+    fn();
+    QObject::disconnect(c);
+    return n;
+}
+
+}  // namespace
+
+TEST(the_marker_lane_is_off_by_default_and_has_no_hit_area) {
+    auto *ed = makeEditor(kTen);
+    CHECK(!ed->markerLaneVisible());
+    for (qreal px = 0; px < 200; px += 1.0)
+        CHECK_EQ(ed->markerLaneRowAt(QPointF(px, ed->lineHeight() / 2)), -1);
+    delete ed;
+}
+
+TEST(showing_the_lane_widens_the_gutter_and_moves_the_text) {
+    auto *ed = makeEditor(kTen);
+    const qreal y = ed->lineHeight() / 2;
+    // Leftmost x that lands in the text, column 0.
+    auto firstTextX = [&] {
+        for (qreal px = 0; px < 300; px += 1.0) {
+            const Position p = ed->positionForPoint(QPointF(px, y));
+            if (p.column == 1) return px;
+        }
+        return -1.0;
+    };
+    const qreal before = firstTextX();
+    ed->setMarkerLaneVisible(true);
+    const qreal after = firstTextX();
+    CHECK(before > 0);
+    CHECK(after > before);
+    delete ed;
+}
+
+TEST(add_line_marker_rejects_rows_outside_the_document) {
+    auto *ed = makeEditor(kTen);
+    CHECK_EQ(ed->addLineMarker(-1, EditorWidget::LineMarker::Breakpoint), 0);
+    CHECK_EQ(ed->addLineMarker(10, EditorWidget::LineMarker::Breakpoint), 0);
+    const int a = ed->addLineMarker(9, EditorWidget::LineMarker::Breakpoint);
+    const int b = ed->addLineMarker(0, EditorWidget::LineMarker::Breakpoint);
+    CHECK(a > 0);
+    CHECK(b > a);
+    CHECK_EQ(ed->lineMarkerRow(a), 9);
+    CHECK_EQ(ed->lineMarkerRow(999), -1);
+    CHECK_EQ(ed->lineMarkerCount(), 2);
+    delete ed;
+}
+
+TEST(a_marker_moves_with_lines_inserted_above_it_and_says_so_once) {
+    auto *ed = makeEditor(kTen);
+    const int id = ed->addLineMarker(5, EditorWidget::LineMarker::Breakpoint);
+    const int n = countSignal(ed, [&] {
+        ed->setCursor({1, 2});
+        key(ed, Qt::Key_Return);
+        key(ed, Qt::Key_Return);
+    });
+    CHECK_EQ(ed->lineMarkerRow(id), 7);
+    CHECK_EQ(n, 2);  // one per Enter, each moved it a row
+    delete ed;
+}
+
+TEST(enter_at_the_start_of_a_marked_row_carries_the_marker_with_the_text) {
+    // insertRight = true is the whole point: the breakpoint belongs to the
+    // code, not to the row number it happened to be on.
+    auto *ed = makeEditor(kTen);
+    const int id = ed->addLineMarker(3, EditorWidget::LineMarker::Breakpoint);
+    ed->setCursor({3, 0});
+    key(ed, Qt::Key_Return);
+    CHECK_EQ(ed->lineMarkerRow(id), 4);
+    CHECK_EQ(ed->document()->line(4), std::string("r3"));
+    delete ed;
+}
+
+TEST(typing_on_a_marked_row_neither_moves_it_nor_signals) {
+    auto *ed = makeEditor(kTen);
+    const int id = ed->addLineMarker(3, EditorWidget::LineMarker::Breakpoint);
+    const int n = countSignal(ed, [&] {
+        ed->setCursor({3, 0});
+        type(ed, "abc");
+        ed->setCursor({8, 2});
+        type(ed, "xyz");
+    });
+    CHECK_EQ(ed->lineMarkerRow(id), 3);
+    CHECK_EQ(n, 0);
+    delete ed;
+}
+
+TEST(undo_puts_a_marker_back_where_it_was) {
+    auto *ed = makeEditor(kTen);
+    const int id = ed->addLineMarker(6, EditorWidget::LineMarker::Breakpoint);
+    ed->setCursor({0, 2});
+    key(ed, Qt::Key_Return);
+    CHECK_EQ(ed->lineMarkerRow(id), 7);
+    CHECK(ed->undoEdit());
+    CHECK_EQ(ed->lineMarkerRow(id), 6);
+    delete ed;
+}
+
+TEST(a_removal_spanning_marked_rows_collapses_them_and_rows_dedupe) {
+    auto *ed = makeEditor(kTen);
+    using LM = EditorWidget::LineMarker;
+    const int a = ed->addLineMarker(2, LM::Breakpoint);
+    const int b = ed->addLineMarker(3, LM::Breakpoint);
+    ed->addLineMarker(7, LM::Breakpoint);
+    ed->setSelection({{1, 1}, {4, 1}});
+    key(ed, Qt::Key_Delete);
+    CHECK_EQ(ed->lineMarkerRow(a), 1);
+    CHECK_EQ(ed->lineMarkerRow(b), 1);
+    const std::vector<int> rows = ed->lineMarkerRows(LM::Breakpoint);
+    CHECK_EQ(rows.size(), size_t(2));
+    CHECK_EQ(rows[0], 1);
+    CHECK_EQ(rows[1], 4);
+    CHECK_EQ(ed->lineMarkersOnRow(1).size(), size_t(2));
+    delete ed;
+}
+
+TEST(marker_rows_are_per_kind_and_clearing_a_kind_leaves_the_rest) {
+    auto *ed = makeEditor(kTen);
+    using LM = EditorWidget::LineMarker;
+    ed->addLineMarker(4, LM::Breakpoint);
+    const int exec = ed->addLineMarker(4, LM::ExecutionPoint);
+    const int dis = ed->addLineMarker(8, LM::Breakpoint);
+    CHECK(ed->setLineMarkerKind(dis, LM::DisabledBreakpoint));
+    CHECK_EQ(ed->lineMarkerRows(LM::Breakpoint).size(), size_t(1));
+    CHECK_EQ(ed->lineMarkerRows(LM::DisabledBreakpoint)[0], 8);
+    const int n = countSignal(ed, [&] { ed->clearLineMarkers(LM::ExecutionPoint); });
+    CHECK_EQ(n, 1);
+    CHECK_EQ(ed->lineMarkerRow(exec), -1);
+    CHECK_EQ(ed->lineMarkerCount(), 2);
+    // Clearing a kind nobody has is not a change.
+    CHECK_EQ(countSignal(ed, [&] { ed->clearLineMarkers(LM::ExecutionPoint); }), 0);
+    delete ed;
+}
+
+TEST(set_text_clears_markers_and_highlights_and_signals_once) {
+    auto *ed = makeEditor(kTen);
+    ed->addLineMarker(4, EditorWidget::LineMarker::Breakpoint);
+    ed->addLineMarker(6, EditorWidget::LineMarker::Breakpoint);
+    const int hl = ed->addRowHighlight(5, QColor(Qt::yellow));
+    const int n = countSignal(ed, [&] { ed->setText("a\nb\nc\nd\ne\nf\ng"); });
+    CHECK_EQ(n, 1);
+    CHECK_EQ(ed->lineMarkerCount(), 0);
+    CHECK_EQ(ed->rowHighlightRow(hl), -1);
+    // And with nothing to clear, nothing to say.
+    CHECK_EQ(countSignal(ed, [&] { ed->setText("x"); }), 0);
+    delete ed;
+}
+
+TEST(row_highlights_are_anchored_like_markers) {
+    auto *ed = makeEditor(kTen);
+    const int hl = ed->addRowHighlight(5, QColor(Qt::yellow));
+    CHECK_EQ(ed->addRowHighlight(42, QColor(Qt::yellow)), 0);
+    ed->setCursor({0, 0});
+    key(ed, Qt::Key_Return);
+    CHECK_EQ(ed->rowHighlightRow(hl), 6);
+    CHECK(ed->removeRowHighlight(hl));
+    CHECK(!ed->removeRowHighlight(hl));
+    delete ed;
+}
+
+TEST(a_click_in_the_lane_reports_the_row_and_is_not_a_text_click) {
+    auto *ed = makeEditor(kTen);
+    ed->setMarkerLaneVisible(true);
+    ed->setCursor({1, 1});
+    int gotRow = -1, calls = 0;
+    QObject::connect(ed, &EditorWidget::markerLaneClicked,
+                     [&](int row, Qt::KeyboardModifiers) { gotRow = row; ++calls; });
+    leftPress(ed, laneHit(ed, 6));
+    CHECK_EQ(calls, 1);
+    CHECK_EQ(gotRow, 6);
+    CHECK_EQ(ed->cursor().row, 1);
+    CHECK_EQ(ed->cursor().column, 1);
+    CHECK(!ed->hasSelection());
+    delete ed;
+}
+
+TEST(a_click_in_the_lane_below_the_last_row_is_nothing) {
+    // rowFromDisplay() clamps past-the-end onto the last row; the lane must
+    // not, or clicking empty space sets a breakpoint on the last line.
+    auto *ed = makeEditor(kTen);
+    ed->setMarkerLaneVisible(true);
+    const QPointF last = laneHit(ed, 9);
+    const QPointF below(last.x(), last.y() + ed->lineHeight() * 5);
+    CHECK_EQ(ed->markerLaneRowAt(below), -1);
+    int calls = 0;
+    QObject::connect(ed, &EditorWidget::markerLaneClicked,
+                     [&](int, Qt::KeyboardModifiers) { ++calls; });
+    leftPress(ed, below);
+    CHECK_EQ(calls, 0);
+    delete ed;
+}
+
+TEST(the_lane_works_with_line_numbers_off) {
+    auto *ed = makeEditor(kTen);
+    ed->setShowLineNumbers(false);
+    ed->setMarkerLaneVisible(true);
+    CHECK_EQ(ed->markerLaneRowAt(laneHit(ed, 2)), 2);
+    delete ed;
+}
+
+TEST(the_lane_is_beside_a_rows_first_screen_line_only) {
+    auto *ed = makeEditor(QString("short\n") + QString(400, 'x') + "\nend");
+    ed->setSoftWrap(true);
+    ed->setMarkerLaneVisible(true);
+    ed->grab();  // wrap heights are learned by painting
+    CHECK(ed->screenLineCount() > 3);
+    const QPointF first = laneHit(ed, 1);
+    const QPointF cont(first.x(), first.y() + ed->lineHeight());
+    CHECK_EQ(ed->markerLaneRowAt(cont), -1);
+    delete ed;
+}
+
+TEST(markers_and_the_execution_band_are_painted) {
+    auto *ed = makeEditor(kTen);
+    const Palette dark;
+    using LM = EditorWidget::LineMarker;
+    ed->addLineMarker(2, LM::Breakpoint);
+    // Added while the lane is hidden: kept, not painted.
+    CHECK_EQ(pixelsInColour(ed->grab().toImage(), dark.breakpointColor(), 10), 0);
+    ed->setMarkerLaneVisible(true);
+    CHECK(pixelsInColour(ed->grab().toImage(), dark.breakpointColor(), 10) > 10);
+
+    CHECK_EQ(pixelsInColour(ed->grab().toImage(), dark.executionMarkerColor(), 10), 0);
+    ed->addLineMarker(5, LM::ExecutionPoint);
+    ed->addRowHighlight(5, dark.executionLineColor());
+    const QImage img = ed->grab().toImage();
+    CHECK(pixelsInColour(img, dark.executionMarkerColor(), 10) > 10);
+    // A band across the text area: most of a line's worth of width.
+    CHECK(pixelsInColour(img, dark.executionLineColor(), 4)
+          > static_cast<int>(ed->viewport()->width() * ed->lineHeight() / 2));
     delete ed;
 }
