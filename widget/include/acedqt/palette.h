@@ -40,6 +40,13 @@ public:
     // about which match you just moved to.
     QColor searchMatchColor() const { return searchMatch_; }
     QColor searchCurrentColor() const { return searchCurrent_; }
+    // The marker lane and the rows a host decorates. A debugger is the first
+    // user: a breakpoint dot, the arrow on the line it stopped at, and the band
+    // behind that line. Disabled breakpoints use gutterForeground(), so a
+    // theme that makes the line numbers readable makes those readable too.
+    QColor breakpointColor() const { return breakpoint_; }
+    QColor executionMarkerColor() const { return executionMarker_; }
+    QColor executionLineColor() const { return executionLine_; }
 
     void setBackground(const QColor &c) { background_ = c; }
     void setForeground(const QColor &c) { foreground_ = c; invalidate(); }
@@ -50,6 +57,9 @@ public:
     void setCurrentLineColor(const QColor &c) { currentLine_ = c; }
     void setSearchMatchColor(const QColor &c) { searchMatch_ = c; }
     void setSearchCurrentColor(const QColor &c) { searchCurrent_ = c; }
+    void setBreakpointColor(const QColor &c) { breakpoint_ = c; }
+    void setExecutionMarkerColor(const QColor &c) { executionMarker_ = c; }
+    void setExecutionLineColor(const QColor &c) { executionLine_ = c; }
 
     static Palette tomorrowNight();
     static Palette dayfold();
@@ -62,6 +72,7 @@ private:
     QColor background_, foreground_, cursor_, selection_;
     QColor gutterBg_, gutterFg_, currentLine_;
     QColor searchMatch_, searchCurrent_;
+    QColor breakpoint_, executionMarker_, executionLine_;
 };
 
 }  // namespace acedqt

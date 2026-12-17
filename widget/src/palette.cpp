@@ -17,6 +17,9 @@ Palette::Palette() {
     currentLine_ = QColor(0x28, 0x2a, 0x2e);
     searchMatch_ = QColor(0x3d, 0x4c, 0x3a);
     searchCurrent_ = QColor(0x6b, 0x6a, 0x2f);
+    breakpoint_      = QColor(0xcc, 0x66, 0x66);
+    executionMarker_ = QColor(0xf0, 0xc6, 0x74);
+    executionLine_   = QColor(0x3a, 0x37, 0x24);
 
     // Deliberately short. Every entry is a scope PREFIX, so "comment" covers
     // comment.line.double-slash and comment.block alike, across all 198
@@ -82,6 +85,9 @@ Palette Palette::dayfold() {
     p.currentLine_ = QColor(0xf2, 0xf6, 0xfc);
     p.searchMatch_ = QColor(0xd9, 0xf2, 0xc9);
     p.searchCurrent_ = QColor(0xff, 0xe4, 0x7a);
+    p.breakpoint_      = QColor(0xd3, 0x2f, 0x2f);
+    p.executionMarker_ = QColor(0xe0, 0x9b, 0x00);
+    p.executionLine_   = QColor(0xff, 0xf4, 0xc8);
     p.setColor("text",               QColor(0x30, 0x30, 0x30));
     p.setColor("comment",            QColor(0x23, 0x6e, 0x25));
     p.setColor("string",             QColor(0x1a, 0x1a, 0xa6));

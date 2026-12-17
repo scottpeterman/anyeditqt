@@ -14,6 +14,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 #include "aced/anchor.h"
 #include "aced/document.h"
@@ -73,6 +74,7 @@ struct EditorWidget::Impl {
     Position cursor{0, 0};
     Position anchor{0, 0};   // == cursor when there is no selection
     bool showGutter = true;
+    bool showMarkerLane = false;
     bool insertSpaces = true;
     bool highlightCurrentLine = true;
     bool softWrap = false;
@@ -101,6 +103,26 @@ struct EditorWidget::Impl {
     int goalX = -1;
     QTimer blink;
 
+    // Line markers and row highlights. Declared after `doc`, so they are
+    // destroyed before it and every Anchor unregisters from a live Document.
+    // A flat vector, not a map by row: a debugger has tens of these, the
+    // anchors already know their rows, and a by-row index would be one more
+    // thing for every edit to keep in step.
+    struct Marker {
+        int id;
+        LineMarker kind;
+        std::unique_ptr<aced::Anchor> at;
+        int lastRow;  // row as of the last change notification
+    };
+    std::vector<Marker> markers;
+    struct RowHighlight {
+        int id;
+        QColor color;
+        std::unique_ptr<aced::Anchor> at;
+    };
+    std::vector<RowHighlight> rowHighlights;
+    int nextDecorationId = 1;
+
     // Matches on one row, as a half-open index span into searchMatches.
     // BINARY SEARCH, NOT A SCAN. all() over a large file returns thousands of
     // ranges and the paint loop runs per row per frame; scanning the whole list
@@ -117,11 +139,19 @@ struct EditorWidget::Impl {
                 static_cast<size_t>(hi - searchMatches.begin())};
     }
 
+    // The marker lane, when shown, is a fixed column at the far left. Its
+    // width does not depend on the line count, so a file growing from 99 to
+    // 100 lines moves the numbers and never the markers.
+    int markerLaneWidth(qreal charW) const {
+        return showMarkerLane ? static_cast<int>(std::ceil(charW * 2.2)) : 0;
+    }
+
     int gutterWidth(int lineCount, qreal charW) const {
-        if (!showGutter) return 0;
+        const int lane = markerLaneWidth(charW);
+        if (!showGutter) return lane;
         int digits = 1;
         for (int n = lineCount; n >= 10; n /= 10) ++digits;
-        return static_cast<int>(charW * (digits + 3));
+        return lane + static_cast<int>(charW * (digits + 3));
     }
 
     // The fold markers live in the padding the gutter already had to the right
@@ -202,6 +232,18 @@ EditorWidget::EditorWidget(QWidget *parent)
             else
                 d_->map.removeRows(delta.start.row + 1, rowsMoved);
         }
+        // Anchors have already moved by the time listeners run (document.cpp
+        // updates them first), so this only has to notice which ones changed
+        // row. Most edits move none and emit nothing.
+        bool markerMoved = false;
+        for (auto &m : d_->markers) {
+            const int r = m.at->row();
+            if (r != m.lastRow) {
+                m.lastRow = r;
+                markerMoved = true;
+            }
+        }
+        if (markerMoved) Q_EMIT lineMarkersChanged();
         // The document just changed size. Without this the scrollbar keeps the
         // range it had when the widget was last resized.
         updateScrollRanges();
@@ -236,6 +278,13 @@ aced::UndoManager *EditorWidget::undo() const { return d_->undo.get(); }
 QString EditorWidget::text() const { return QString::fromStdString(d_->doc.text()); }
 
 void EditorWidget::setText(const QString &text) {
+    // New text, so the old rows mean nothing. Cleared BEFORE the swap:
+    // Document::setText() is a remove-all plus an insert at {0,0}, which
+    // would drag every anchor to row 0 and then, with insertRight, to the end
+    // of the new text -- firing lineMarkersChanged() for a move nobody made.
+    const bool hadMarkers = !d_->markers.empty();
+    d_->markers.clear();
+    d_->rowHighlights.clear();
     d_->doc.setText(text.toStdString());
     d_->undo->clear();
     d_->cache.invalidateAll();
@@ -244,6 +293,7 @@ void EditorWidget::setText(const QString &text) {
     d_->cursor = d_->anchor = Position{0, 0};
     d_->modified = false;
     Q_EMIT modifiedChanged(false);
+    if (hadMarkers) Q_EMIT lineMarkersChanged();
     updateGeometry();
     resizeEvent(nullptr);
     viewport()->update();
@@ -725,6 +775,141 @@ int EditorWidget::foldMarkerRowAt(const QPointF &pt) const {
     return d_->hasFoldWidget(row) ? row : -1;
 }
 
+// --- line markers and row highlights ---------------------------------------
+
+void EditorWidget::setMarkerLaneVisible(bool on) {
+    if (d_->showMarkerLane == on) return;
+    d_->showMarkerLane = on;
+    // The gutter just changed width, which changes the wrap width; this is
+    // what re-derives it.
+    updateScrollRanges();
+    viewport()->update();
+}
+
+bool EditorWidget::markerLaneVisible() const { return d_->showMarkerLane; }
+
+int EditorWidget::addLineMarker(int row, LineMarker kind) {
+    if (row < 0 || row >= d_->doc.lineCount()) return 0;
+    const int id = d_->nextDecorationId++;
+    d_->markers.push_back(
+        {id, kind, std::make_unique<aced::Anchor>(&d_->doc, row, 0, true), row});
+    viewport()->update();
+    Q_EMIT lineMarkersChanged();
+    return id;
+}
+
+bool EditorWidget::removeLineMarker(int id) {
+    auto it = std::find_if(d_->markers.begin(), d_->markers.end(),
+                           [id](const Impl::Marker &m) { return m.id == id; });
+    if (it == d_->markers.end()) return false;
+    d_->markers.erase(it);
+    viewport()->update();
+    Q_EMIT lineMarkersChanged();
+    return true;
+}
+
+bool EditorWidget::setLineMarkerKind(int id, LineMarker kind) {
+    for (auto &m : d_->markers) {
+        if (m.id != id) continue;
+        if (m.kind == kind) return true;
+        m.kind = kind;
+        viewport()->update();
+        Q_EMIT lineMarkersChanged();
+        return true;
+    }
+    return false;
+}
+
+void EditorWidget::clearLineMarkers() {
+    if (d_->markers.empty()) return;
+    d_->markers.clear();
+    viewport()->update();
+    Q_EMIT lineMarkersChanged();
+}
+
+void EditorWidget::clearLineMarkers(LineMarker kind) {
+    const auto before = d_->markers.size();
+    d_->markers.erase(std::remove_if(d_->markers.begin(), d_->markers.end(),
+                                     [kind](const Impl::Marker &m) { return m.kind == kind; }),
+                      d_->markers.end());
+    if (d_->markers.size() == before) return;
+    viewport()->update();
+    Q_EMIT lineMarkersChanged();
+}
+
+int EditorWidget::lineMarkerRow(int id) const {
+    for (const auto &m : d_->markers)
+        if (m.id == id) return m.at->row();
+    return -1;
+}
+
+std::vector<int> EditorWidget::lineMarkersOnRow(int row) const {
+    std::vector<int> out;
+    for (const auto &m : d_->markers)
+        if (m.at->row() == row) out.push_back(m.id);
+    return out;
+}
+
+std::vector<int> EditorWidget::lineMarkerRows(LineMarker kind) const {
+    std::vector<int> rows;
+    for (const auto &m : d_->markers)
+        if (m.kind == kind) rows.push_back(m.at->row());
+    std::sort(rows.begin(), rows.end());
+    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+    return rows;
+}
+
+int EditorWidget::lineMarkerCount() const { return static_cast<int>(d_->markers.size()); }
+
+int EditorWidget::addRowHighlight(int row, const QColor &color) {
+    if (row < 0 || row >= d_->doc.lineCount()) return 0;
+    const int id = d_->nextDecorationId++;
+    d_->rowHighlights.push_back(
+        {id, color, std::make_unique<aced::Anchor>(&d_->doc, row, 0, true)});
+    viewport()->update();
+    return id;
+}
+
+bool EditorWidget::removeRowHighlight(int id) {
+    auto it = std::find_if(d_->rowHighlights.begin(), d_->rowHighlights.end(),
+                           [id](const Impl::RowHighlight &h) { return h.id == id; });
+    if (it == d_->rowHighlights.end()) return false;
+    d_->rowHighlights.erase(it);
+    viewport()->update();
+    return true;
+}
+
+void EditorWidget::clearRowHighlights() {
+    if (d_->rowHighlights.empty()) return;
+    d_->rowHighlights.clear();
+    viewport()->update();
+}
+
+int EditorWidget::rowHighlightRow(int id) const {
+    for (const auto &h : d_->rowHighlights)
+        if (h.id == id) return h.at->row();
+    return -1;
+}
+
+int EditorWidget::markerLaneRowAt(const QPointF &pt) const {
+    if (!d_->showMarkerLane) return -1;
+    const qreal lh = d_->cache.lineHeight();
+    if (lh <= 0) return -1;
+    const int lane = d_->markerLaneWidth(d_->cache.charWidth());
+    if (pt.x() < 0 || pt.x() >= lane || pt.y() < 0) return -1;
+    const int line = verticalScrollBar()->value() +
+                     static_cast<int>(std::floor(pt.y() / lh));
+    // rowFromDisplay() clamps a line past the end onto the last row. Here that
+    // would turn a click in the empty space under the text into a breakpoint
+    // on the last line.
+    if (line >= screenLineCount()) return -1;
+    int sub = 0;
+    const int row = d_->map.rowFromDisplay(line, &sub);
+    // Markers are drawn on a row's first screen line only, same as the number.
+    if (sub != 0) return -1;
+    return row;
+}
+
 // The cursor cannot sit on a row nobody can see. `preferred` is the fold header
 // that was just closed, which is where it should land.
 void EditorWidget::rescueCursor(int preferred) {
@@ -881,6 +1066,17 @@ void EditorWidget::paintEvent(QPaintEvent *) {
     const Range sel = selection();
     const bool haveSel = hasSelection();
 
+    // Decorations bucketed by row once per paint rather than scanned per row.
+    // A bit per LineMarker kind, and the most recently added highlight wins a
+    // row both claim -- a host stacking two bands on one row wants the later
+    // one, which is the one it just set.
+    std::unordered_map<int, unsigned> markerMask;
+    for (const auto &m : d_->markers)
+        markerMask[m.at->row()] |= 1u << static_cast<unsigned>(m.kind);
+    std::unordered_map<int, QColor> rowBand;
+    for (const auto &h : d_->rowHighlights) rowBand[h.at->row()] = h.color;
+    const int lane = d_->markerLaneWidth(d_->cache.charWidth());
+
     // Where the walk starts. Without wrapping the top screen line IS the row;
     // with it, the row and how far into that row we begin both come out of the
     // map, and the first row drawn may be partly above the viewport.
@@ -909,6 +1105,14 @@ void EditorWidget::paintEvent(QPaintEvent *) {
             if (d_->highlightCurrentLine && row == d_->cursor.row && !haveSel)
                 p.fillRect(QRectF(gutter, y, viewport()->width() - gutter, lh),
                            d_->palette.currentLineColor());
+            // Over the current-line band: the execution line is the one a
+            // debugger user is looking for, and the caret is very often on it.
+            if (!rowBand.empty()) {
+                const auto hl = rowBand.find(row);
+                if (hl != rowBand.end())
+                    p.fillRect(QRectF(gutter, y, viewport()->width() - gutter, lh),
+                               hl->second);
+            }
 
             // Bands for the OTHER matches go under the selection; the band for
             // the current one goes over it, further down. Find Next selects the
@@ -978,13 +1182,18 @@ void EditorWidget::paintEvent(QPaintEvent *) {
                 }
             }
 
-            if (gutter > 0 && sub == 0) {
+            if (lane > 0 && sub == 0 && !markerMask.empty()) {
+                const auto mk = markerMask.find(row);
+                if (mk != markerMask.end()) paintLineMarkers(p, mk->second, lane, y, lh);
+            }
+
+            if (d_->showGutter && sub == 0) {
                 // Only against the FIRST screen line of a row. A number beside
                 // every continuation line would be four different numbers for
                 // one line of the file.
                 p.setPen(d_->palette.gutterForeground());
                 p.setFont(d_->cache.font());
-                p.drawText(QRectF(0, y, gutter - d_->cache.charWidth() * 1.5, lh),
+                p.drawText(QRectF(lane, y, gutter - lane - d_->cache.charWidth() * 1.5, lh),
                            Qt::AlignRight | Qt::AlignVCenter, QString::number(row + 1));
 
                 // The marker is a painted triangle, not a glyph. A character
@@ -1076,6 +1285,47 @@ void EditorWidget::paintEvent(QPaintEvent *) {
     }
 }
 
+// Painted shapes, not glyphs, for the reason the fold marker gives. One dot
+// per row however many breakpoint markers it carries -- the strongest state
+// wins -- and the execution arrow over it.
+void EditorWidget::paintLineMarkers(QPainter &p, unsigned mask, int lane, qreal y,
+                                    qreal lh) const {
+    auto has = [mask](LineMarker k) { return (mask >> static_cast<unsigned>(k)) & 1u; };
+    const QPointF c(lane / 2.0, y + lh / 2.0);
+    const qreal r = std::max<qreal>(2.5, std::min<qreal>(lane, lh) * 0.32);
+
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, true);
+    if (has(LineMarker::Breakpoint) || has(LineMarker::DisabledBreakpoint)) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(has(LineMarker::Breakpoint) ? d_->palette.breakpointColor()
+                                               : d_->palette.gutterForeground());
+        p.drawEllipse(c, r, r);
+    } else if (has(LineMarker::UnverifiedBreakpoint)) {
+        const qreal w = std::max<qreal>(1.2, r * 0.3);
+        p.setPen(QPen(d_->palette.breakpointColor(), w));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(c, r - w / 2, r - w / 2);
+    }
+    if (has(LineMarker::ExecutionPoint)) {
+        // A block arrow across most of the lane. Outlined in the gutter colour
+        // so a breakpoint dot under it still shows as a rim.
+        const qreal x0 = lane * 0.12, x1 = lane * 0.90;
+        const qreal xm = x0 + (x1 - x0) * 0.50;
+        const qreal hh = std::min<qreal>(lh * 0.34, (x1 - x0) * 0.55);
+        const qreal bh = hh * 0.45;
+        QPolygonF arrow;
+        arrow << QPointF(x0, c.y() - bh) << QPointF(xm, c.y() - bh)
+              << QPointF(xm, c.y() - hh) << QPointF(x1, c.y())
+              << QPointF(xm, c.y() + hh) << QPointF(xm, c.y() + bh)
+              << QPointF(x0, c.y() + bh);
+        p.setPen(QPen(d_->palette.gutterBackground(), 1.0));
+        p.setBrush(d_->palette.executionMarkerColor());
+        p.drawPolygon(arrow);
+    }
+    p.restore();
+}
+
 // --- input -----------------------------------------------------------------
 
 
@@ -1149,6 +1399,13 @@ void EditorWidget::mousePressEvent(QMouseEvent *e) {
         // the marker happens to sit to wherever the mouse goes next.
         return;
     }
+    const int laneRowHit = markerLaneRowAt(e->position());
+    if (laneRowHit >= 0) {
+        // Same reasoning as the fold marker: a control, not a text click.
+        d_->dragging = false;
+        Q_EMIT markerLaneClicked(laneRowHit, e->modifiers());
+        return;
+    }
     const Position p = positionAt(e->position());
 
     if (e->modifiers() & Qt::ShiftModifier) {
@@ -1171,7 +1428,8 @@ void EditorWidget::updateHoverShape(const QPointF &pt) {
     const int gutter = d_->gutterWidth(d_->doc.lineCount(), d_->cache.charWidth());
     if (gutter > 0 && pt.x() < gutter) {
         want = Qt::ArrowCursor;
-        if (foldMarkerRowAt(pt) >= 0) want = Qt::PointingHandCursor;
+        if (foldMarkerRowAt(pt) >= 0 || markerLaneRowAt(pt) >= 0)
+            want = Qt::PointingHandCursor;
     }
     if (want == d_->hoverShape) return;
     d_->hoverShape = want;

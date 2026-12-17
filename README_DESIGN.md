@@ -14,7 +14,7 @@ grammars/  the corpus + the exporter that produces it from an ace checkout.
 ## Status
 
     core    3147 lines impl   1638 lines tests  126 cases, 0 failures
-    widget  2359 lines impl   1523 lines tests   92 cases, 0 failures
+    widget  2708 lines impl   1836 lines tests  108 cases, 0 failures
     app     2764 lines impl   1646 lines tests   83 cases, 0 failures
     corpus  198 grammars, 34094 rules, 78.8% row-identical vs ace's own tokenizer
 
@@ -63,6 +63,26 @@ An editor mutates anywhere, so anything remembering a place — a cursor, a fold
 boundary, an LSP diagnostic — has to be told when the ground moves. That is
 where the bugs will be, which is why `test_anchor.cpp` is the largest test file
 relative to what it covers.
+
+## Line markers and row highlights
+
+`EditorWidget` paints per-row decorations a host owns -- breakpoints, the
+execution arrow and the band behind the stopped line, for a debugger built on
+the widget. They are API only; `anyedit` itself does not use them.
+
+Each one is an `aced::Anchor` at column 0 with `insertRight = true`, which is
+what makes them stay on their code: an edit above renumbers them, Enter at the
+start of a marked row carries the marker down with the text, and undo moves it
+back. A removal spanning a marked row collapses the anchor to the start of the
+range, so two markers can share a row; `lineMarkerRows(kind)` returns the
+sorted, de-duplicated list a debugger sends as `setBreakpoints`.
+
+The marker lane is off by default because turning it on widens the gutter and
+moves the text. A left press in it emits `markerLaneClicked(row, modifiers)`
+and is not a text click. `lineMarkersChanged()` fires on add/remove/re-kind and
+when an edit moves a marker to another row -- not on edits that move none.
+`setText()` and `openFile()` clear both kinds; a host keeping breakpoints
+across a reload re-adds them.
 
 ## Why not QTextDocument
 
