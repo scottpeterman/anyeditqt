@@ -1834,3 +1834,70 @@ TEST(markers_and_the_execution_band_are_painted) {
           > static_cast<int>(ed->viewport()->width() * ed->lineHeight() / 2));
     delete ed;
 }
+
+// --- read-only -------------------------------------------------------------
+
+TEST(read_only_refuses_every_editing_key) {
+    auto *ed = makeEditor("def f():\n    return 1\n");
+    ed->setReadOnly(true);
+    CHECK(ed->isReadOnly());
+    const QString before = ed->text();
+    ed->setCursor({1, 4});
+    type(ed, "xyz");
+    for (int k : {Qt::Key_Backspace, Qt::Key_Delete, Qt::Key_Return, Qt::Key_Enter,
+                  Qt::Key_Tab, Qt::Key_Backtab})
+        key(ed, k);
+    key(ed, Qt::Key_Backspace, Qt::ControlModifier);
+    ed->setSelection({{0, 0}, {0, 3}});
+    key(ed, Qt::Key_X, Qt::ControlModifier);
+    QApplication::clipboard()->setText("pasted");
+    key(ed, Qt::Key_V, Qt::ControlModifier);
+    ed->cut();
+    ed->paste();
+    ed->indentSelection();
+    ed->unindentSelection();
+    QInputMethodEvent im;
+    im.setCommitString("ime");
+    QApplication::sendEvent(ed, &im);
+    CHECK_EQ(ed->text().toStdString(), before.toStdString());
+    CHECK(!ed->isModified());
+    delete ed;
+}
+
+TEST(read_only_still_moves_selects_and_copies) {
+    auto *ed = makeEditor("abcdef\nghi");
+    ed->setReadOnly(true);
+    ed->setCursor({0, 0});
+    key(ed, Qt::Key_Right);
+    key(ed, Qt::Key_Right, Qt::ShiftModifier);
+    key(ed, Qt::Key_Right, Qt::ShiftModifier);
+    CHECK(ed->hasSelection());
+    key(ed, Qt::Key_C, Qt::ControlModifier);
+    CHECK_EQ(QApplication::clipboard()->text().toStdString(), std::string("bc"));
+    key(ed, Qt::Key_Down);
+    CHECK_EQ(ed->cursor().row, 1);
+    key(ed, Qt::Key_A, Qt::ControlModifier);
+    CHECK_EQ(ed->selection().end.row, 1);
+    delete ed;
+}
+
+TEST(read_only_does_not_undo_edits_made_before_it) {
+    auto *ed = makeEditor();
+    type(ed, "kept");
+    ed->setReadOnly(true);
+    key(ed, Qt::Key_Z, Qt::ControlModifier);
+    CHECK(!ed->undoEdit());
+    CHECK_EQ(ed->text().toStdString(), std::string("kept"));
+    ed->setReadOnly(false);
+    key(ed, Qt::Key_Z, Qt::ControlModifier);  // and it all comes back once writable
+    CHECK_EQ(ed->text().toStdString(), std::string());
+    delete ed;
+}
+
+TEST(read_only_leaves_the_host_able_to_load_text) {
+    auto *ed = makeEditor("old");
+    ed->setReadOnly(true);
+    ed->setText("new");
+    CHECK_EQ(ed->text().toStdString(), std::string("new"));
+    delete ed;
+}

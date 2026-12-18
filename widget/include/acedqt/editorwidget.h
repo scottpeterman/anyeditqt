@@ -105,6 +105,17 @@ public:
     void indentSelection();
     void unindentSelection();
 
+    // Read-only: the user cannot change the text. Typing, Backspace, Delete,
+    // Enter, Tab, cut, paste, undo/redo, indent/unindent and input-method
+    // commits are refused; moving, selecting, copying and folding still work,
+    // so a read-only buffer can be read and quoted. Off by default.
+    //
+    // It guards the USER's paths only. setText(), openFile() and edits made
+    // directly on document() still go through: the host loads and reloads the
+    // buffer, and decides for itself whether its own commands should edit.
+    void setReadOnly(bool on);
+    bool isReadOnly() const;
+
     // --- folding ---------------------------------------------------------
     //
     // The fold mode comes from setMode(); 115 of the 198 corpus modes have
