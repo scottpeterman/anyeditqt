@@ -76,6 +76,7 @@ struct EditorWidget::Impl {
     bool showGutter = true;
     bool showMarkerLane = false;
     bool insertSpaces = true;
+    bool readOnly = false;
     bool highlightCurrentLine = true;
     bool softWrap = false;
     // Sorted by (row, column), because that is what all() returns and what the
@@ -377,6 +378,9 @@ void EditorWidget::setTabWidth(int columns) {
 
 void EditorWidget::setInsertSpaces(bool on) { d_->insertSpaces = on; }
 
+void EditorWidget::setReadOnly(bool on) { d_->readOnly = on; }
+bool EditorWidget::isReadOnly() const { return d_->readOnly; }
+
 void EditorWidget::setSoftWrap(bool on) {
     if (d_->softWrap == on) return;
     d_->softWrap = on;
@@ -451,6 +455,7 @@ static std::pair<int, int> blockRows(const Range &sel, bool haveSelection) {
 }
 
 void EditorWidget::indentSelection() {
+    if (d_->readOnly) return;
     CursorWatch watch(this);
     const bool had = hasSelection();
     const Range sel = selection();
@@ -485,6 +490,7 @@ void EditorWidget::indentSelection() {
 }
 
 void EditorWidget::unindentSelection() {
+    if (d_->readOnly) return;
     CursorWatch watch(this);
     const bool had = hasSelection();
     const Range sel = selection();
@@ -587,6 +593,7 @@ void EditorWidget::copy() {
 }
 
 void EditorWidget::cut() {
+    if (d_->readOnly) return;
     CursorWatch watch(this);
     if (!hasSelection()) return;
     copy();
@@ -598,6 +605,7 @@ void EditorWidget::cut() {
 }
 
 void EditorWidget::paste() {
+    if (d_->readOnly) return;
     CursorWatch watch(this);
     const QString clip = QApplication::clipboard()->text();
     if (clip.isEmpty()) return;
@@ -623,14 +631,14 @@ bool EditorWidget::canUndo() const { return d_->undo->canUndo(); }
 bool EditorWidget::canRedo() const { return d_->undo->canRedo(); }
 
 bool EditorWidget::undoEdit() {
-    if (!d_->undo->undo()) return false;
+    if (d_->readOnly || !d_->undo->undo()) return false;
     d_->cache.invalidateAll();
     setCursor(d_->undo->lastTouched());
     return true;
 }
 
 bool EditorWidget::redoEdit() {
-    if (!d_->undo->redo()) return false;
+    if (d_->readOnly || !d_->undo->redo()) return false;
     d_->cache.invalidateAll();
     setCursor(d_->undo->lastTouched());
     return true;
@@ -1500,7 +1508,7 @@ void EditorWidget::inputMethodEvent(QInputMethodEvent *e) {
     CursorWatch watch(this);
     // Commit only. Preedit rendering is not implemented, and pretending
     // otherwise by swallowing the preedit string would lose characters.
-    if (!e->commitString().isEmpty()) {
+    if (!e->commitString().isEmpty() && !d_->readOnly) {
         d_->doc.insert(d_->cursor, e->commitString().toStdString());
         setCursor({d_->cursor.row,
                    d_->cursor.column + static_cast<int>(e->commitString().toUtf8().size())});
@@ -1608,6 +1616,35 @@ void EditorWidget::keyPressEvent(QKeyEvent *e) {
     const bool vertical = e->key() == Qt::Key_Up || e->key() == Qt::Key_Down
                           || e->key() == Qt::Key_PageUp || e->key() == Qt::Key_PageDown;
     if (!vertical) d_->goalX = -1;
+
+    // Read-only: drop every key that edits, before any handler below sees it.
+    // Accepted, not ignored, so the parent does not get a second go at it
+    // (an ignored Tab would move focus instead of doing nothing).
+    if (d_->readOnly) {
+        bool edits = typing;
+        switch (e->key()) {
+            case Qt::Key_Backspace:
+            case Qt::Key_Delete:
+            case Qt::Key_Return:
+            case Qt::Key_Enter:
+            case Qt::Key_Tab:
+            case Qt::Key_Backtab:
+                edits = true;
+                break;
+            case Qt::Key_Z:
+            case Qt::Key_Y:
+            case Qt::Key_X:
+            case Qt::Key_V:
+                edits = edits || ctrl;
+                break;
+            default:
+                break;
+        }
+        if (edits) {
+            e->accept();
+            return;
+        }
+    }
 
     if (ctrl) {
         switch (e->key()) {
