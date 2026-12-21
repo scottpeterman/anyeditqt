@@ -32,7 +32,30 @@ set(PCRE2_BUILD_PCRE2_16 OFF CACHE BOOL "" FORCE)
 set(PCRE2_BUILD_PCRE2_32 OFF CACHE BOOL "" FORCE)
 set(PCRE2_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(PCRE2_BUILD_PCRE2GREP OFF CACHE BOOL "" FORCE)
-set(PCRE2_SUPPORT_JIT ON CACHE BOOL "" FORCE)
+# The JIT, except for ARM before ARMv7. There sljit's ARMv6 code generator
+# segfaults compiling the tokenizer's fused state patterns (100+ groups each):
+# seen on a Raspberry Pi 4 under 32-bit Raspberry Pi OS, whose userland is
+# built for ARMv6 (Debian 13, GCC 14, PCRE2 10.44), in pcre2_jit_compile ->
+# sljit_generate_code on opening any file, and reproduced under qemu-arm with
+# -march=armv6. ARMv7 (Debian's and Ubuntu's armhf), AArch64 and x86 are fine.
+# Without the JIT the same patterns run in PCRE2's interpreter: slower on large
+# files, and correct; Regex::jit() reports which. Asked of the compiler, with
+# the flags in use, rather than read from the processor name, which says
+# aarch64 for a 32-bit userland on a 64-bit kernel.
+include(CheckCSourceCompiles)
+check_c_source_compiles("
+#if defined(__arm__) && (!defined(__ARM_ARCH) || __ARM_ARCH < 7)
+#error ARM before ARMv7
+#endif
+int main(void) { return 0; }" ACED_JIT_TARGET_OK)
+if(ACED_JIT_TARGET_OK)
+    set(_aced_jit_default ON)
+else()
+    set(_aced_jit_default OFF)
+endif()
+option(ACED_PCRE2_JIT "Build PCRE2 with its JIT (off by default for ARM before ARMv7)" ${_aced_jit_default})
+set(PCRE2_SUPPORT_JIT ${ACED_PCRE2_JIT} CACHE BOOL "" FORCE)
+message(STATUS "anyeditqt: PCRE2 JIT ${ACED_PCRE2_JIT}")
 # Link size 3, not the default 2.
 #
 # The tokenizer fuses every rule in a state into ONE alternation, so a state's
