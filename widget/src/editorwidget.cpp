@@ -122,6 +122,20 @@ struct EditorWidget::Impl {
         std::unique_ptr<aced::Anchor> at;
     };
     std::vector<RowHighlight> rowHighlights;
+    struct Underline {
+        int id;
+        QColor color;
+        // Neither end takes in what is typed at it.
+        std::unique_ptr<aced::Anchor> start, end;
+        bool place;  // empty when it was added: a place, not text
+
+        Range range() const {
+            const Position s = start->position(), e = end->position();
+            // Typing into an empty one moves its start past its end.
+            return {s, place || e < s ? s : e};
+        }
+    };
+    std::vector<Underline> underlines;
     int nextDecorationId = 1;
 
     // Matches on one row, as a half-open index span into searchMatches.
@@ -286,6 +300,7 @@ void EditorWidget::setText(const QString &text) {
     const bool hadMarkers = !d_->markers.empty();
     d_->markers.clear();
     d_->rowHighlights.clear();
+    d_->underlines.clear();
     d_->doc.setText(text.toStdString());
     d_->undo->clear();
     d_->cache.invalidateAll();
@@ -899,6 +914,37 @@ int EditorWidget::rowHighlightRow(int id) const {
     return -1;
 }
 
+int EditorWidget::addUnderline(const Range &r, const QColor &color) {
+    if (r.start.row < 0 || r.start.row >= d_->doc.lineCount() || r.end < r.start) return 0;
+    const Position s = d_->doc.clamp(r.start), e = d_->doc.clamp(r.end);
+    const int id = d_->nextDecorationId++;
+    d_->underlines.push_back({id, color, std::make_unique<aced::Anchor>(&d_->doc, s, true),
+                              std::make_unique<aced::Anchor>(&d_->doc, e, false), s == e});
+    viewport()->update();
+    return id;
+}
+
+bool EditorWidget::removeUnderline(int id) {
+    auto it = std::find_if(d_->underlines.begin(), d_->underlines.end(),
+                           [id](const Impl::Underline &u) { return u.id == id; });
+    if (it == d_->underlines.end()) return false;
+    d_->underlines.erase(it);
+    viewport()->update();
+    return true;
+}
+
+void EditorWidget::clearUnderlines() {
+    if (d_->underlines.empty()) return;
+    d_->underlines.clear();
+    viewport()->update();
+}
+
+Range EditorWidget::underlineRange(int id) const {
+    for (const auto &u : d_->underlines)
+        if (u.id == id) return u.range();
+    return {{-1, -1}, {-1, -1}};
+}
+
 int EditorWidget::markerLaneRowAt(const QPointF &pt) const {
     if (!d_->showMarkerLane) return -1;
     const qreal lh = d_->cache.lineHeight();
@@ -1058,6 +1104,39 @@ bool EditorWidget::event(QEvent *e) {
     return QAbstractScrollArea::event(e);
 }
 
+namespace {
+
+// A wavy line from x1 to x2 in the space between the baseline and the bottom
+// of the row, cut to [left, right].
+void paintWave(QPainter &p, qreal x1, qreal x2, qreal baseline, qreal bottom, qreal left,
+               qreal right, const QColor &color) {
+    const qreal room = std::max<qreal>(2.0, bottom - baseline);
+    const qreal height = std::clamp<qreal>(room * 0.5, 2.0, 4.0);
+    const qreal half = height;  // half a period: 45 degree slopes
+    const qreal low = bottom - 0.75, high = low - height;
+    // The phase comes from where the range starts, so scrolling sideways
+    // slides the line with its text.
+    const qreal start = x1 + std::max<qreal>(0, std::floor((left - x1) / (2 * half))) * 2 * half;
+    const qreal stop = std::min(x2, right);
+    if (stop <= start) return;
+    QPolygonF line;
+    bool up = false;
+    qreal x = start;
+    for (; x < stop; x += half, up = !up) line << QPointF(x, up ? high : low);
+    // Ends on the slope at x2 rather than at the next corner.
+    const qreal back = (x - stop) / half;
+    line << QPointF(stop, up ? high + (low - high) * back : low - (low - high) * back);
+    p.save();
+    p.setClipRect(QRectF(left, bottom - room - 2, right - left, room + 2));
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(QPen(color, 1.2));
+    p.setBrush(Qt::NoBrush);
+    p.drawPolyline(line);
+    p.restore();
+}
+
+}  // namespace
+
 void EditorWidget::paintEvent(QPaintEvent *) {
     QPainter p(viewport());
     p.fillRect(viewport()->rect(), d_->palette.background());
@@ -1083,6 +1162,19 @@ void EditorWidget::paintEvent(QPaintEvent *) {
         markerMask[m.at->row()] |= 1u << static_cast<unsigned>(m.kind);
     std::unordered_map<int, QColor> rowBand;
     for (const auto &h : d_->rowHighlights) rowBand[h.at->row()] = h.color;
+    // The ranges that touch what is on screen; a linter can report hundreds.
+    struct Wave {
+        Range r;
+        QColor color;
+        bool place;
+    };
+    std::vector<Wave> waves;
+    const int firstRow = d_->map.rowFromDisplay(topLine, nullptr);
+    for (const auto &u : d_->underlines) {
+        const Range r = u.range();
+        if (r.end.row < firstRow || (!u.place && r.start == r.end)) continue;
+        waves.push_back({r, u.color, u.place});
+    }
     const int lane = d_->markerLaneWidth(d_->cache.charWidth());
 
     // Where the walk starts. Without wrapping the top screen line IS the row;
@@ -1246,6 +1338,25 @@ void EditorWidget::paintEvent(QPaintEvent *) {
             p.setPen(d_->palette.foreground());
             tl->draw(&p, QPointF(xoff, y - sub * lh));
             p.restore();
+
+            for (const Wave &w : waves) {
+                if (row < w.r.start.row || row > w.r.end.row) continue;
+                const int from = row == w.r.start.row ? w.r.start.column : 0;
+                const int to = row == w.r.end.row ? w.r.end.column : d_->doc.lineLength(row);
+                const int a = std::max(lineStartCol, from);
+                const int b = std::min(lineEndCol, to);
+                // A place at a wrap point belongs to the screen line after it.
+                const bool here =
+                    w.place && a == from && from <= lineEndCol &&
+                    (from < lineEndCol || sub == subCount - 1);
+                if (w.place ? !here : b <= a) continue;
+                qreal x1 = 0, x2 = 0;
+                bandX(a, w.place ? a : b, &x1, &x2);
+                // One narrow letter, or none, is still something to see.
+                x2 = std::max(x2, x1 + d_->cache.charWidth());
+                paintWave(p, xoff + x1, xoff + x2, y + ql.ascent(), y + lh, gutter,
+                          viewport()->width(), w.color);
+            }
 
             // "... " after a collapsed header, so a folded region is visible
             // as something and not just as a jump in the line numbers.

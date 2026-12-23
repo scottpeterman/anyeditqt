@@ -1762,6 +1762,113 @@ TEST(row_highlights_are_anchored_like_markers) {
     delete ed;
 }
 
+TEST(underlines_follow_their_text) {
+    auto *ed = makeEditor("ab = foo bar\nsecond\n");
+    const QColor c(Qt::magenta);
+    const int id = ed->addUnderline({{0, 5}, {0, 8}}, c);  // foo
+    const auto at = [&] {
+        const aced::Range r = ed->underlineRange(id);
+        return QStringLiteral("%1:%2-%3:%4").arg(r.start.row).arg(r.start.column)
+            .arg(r.end.row).arg(r.end.column).toStdString();
+    };
+    auto *doc = ed->document();
+    doc->insert({0, 5}, "(");  // at the start: outside
+    CHECK_EQ(at(), std::string("0:6-0:9"));
+    doc->insert({0, 9}, ")");  // at the end: outside
+    CHECK_EQ(at(), std::string("0:6-0:9"));
+    doc->insert({0, 7}, "XX");  // within: inside
+    CHECK_EQ(at(), std::string("0:6-0:11"));
+    doc->insert({0, 0}, "\n");
+    CHECK_EQ(at(), std::string("1:6-1:11"));
+    CHECK(ed->removeUnderline(id));
+    CHECK(!ed->removeUnderline(id));
+    CHECK_EQ(ed->underlineRange(id).start.row, -1);
+    // Out of range, back to front, and past the end of a line.
+    CHECK_EQ(ed->addUnderline({{42, 0}, {42, 1}}, c), 0);
+    CHECK_EQ(ed->addUnderline({{-1, 0}, {0, 1}}, c), 0);
+    CHECK_EQ(ed->addUnderline({{1, 5}, {1, 2}}, c), 0);
+    const int far = ed->addUnderline({{2, 3}, {2, 99}}, c);
+    CHECK_EQ(ed->underlineRange(far).end.column, 6);
+    ed->setText("x");
+    CHECK_EQ(ed->underlineRange(far).start.row, -1);
+    delete ed;
+}
+
+TEST(underlines_are_drawn_under_their_columns_and_nowhere_else) {
+    const QColor c(0xff, 0x00, 0xff);
+    auto *ed = makeEditor("aaaa bbbb cccc\n\ndef f()\nlast");
+    // Where the colour is, in columns of the text and rows.
+    const auto box = [&] {
+        const QImage img = ed->viewport()->grab().toImage().convertToFormat(QImage::Format_RGB32);
+        const qreal dpr = img.devicePixelRatio();
+        QRect r;
+        for (int y = 0; y < img.height(); ++y)
+            for (int x = 0; x < img.width(); ++x) {
+                const QRgb v = img.pixel(x, y);
+                if (qRed(v) > 200 && qBlue(v) > 200 && qGreen(v) < 120)
+                    r |= QRect(int(x / dpr), int(y / dpr), 1, 1);
+            }
+        return r;
+    };
+    const auto columnAt = [&](int x, int y) { return ed->positionForPoint(QPointF(x, y)); };
+    CHECK(box().isNull());
+    int id = ed->addUnderline({{0, 5}, {0, 9}}, c);
+    QRect r = box();
+    CHECK(!r.isNull());
+    CHECK_EQ(columnAt(r.left() + 1, r.top()).column, 5);
+    CHECK_EQ(columnAt(r.right(), r.top()).column, 9);
+    CHECK(r.bottom() < ed->lineHeight() && r.top() > ed->lineHeight() / 2);
+    // Its text gone, so is it.
+    ed->document()->remove({{0, 4}, {0, 10}});
+    CHECK(box().isNull());
+    ed->clearUnderlines();
+    // Nothing there: one character wide, past the end of the line.
+    id = ed->addUnderline({{2, 7}, {2, 7}}, c);
+    r = box();
+    CHECK(!r.isNull());
+    CHECK(r.top() > 2 * ed->lineHeight() && r.bottom() < 3 * ed->lineHeight());
+    const int left = r.left();
+    ed->document()->insert({2, 7}, ":");
+    CHECK_EQ(ed->underlineRange(id).start.column, 8);
+    CHECK(box().left() > left);
+    ed->clearUnderlines();
+    CHECK(box().isNull());
+    // Over several rows, a blank one among them.
+    ed->addUnderline({{0, 2}, {3, 2}}, c);
+    r = box();
+    CHECK(r.top() < ed->lineHeight() && r.bottom() > 3 * ed->lineHeight());
+    delete ed;
+}
+
+TEST(underlines_follow_soft_wrap) {
+    const QColor c(0xff, 0x00, 0xff);
+    auto *ed = makeEditor(QString("word ").repeated(12));
+    ed->setWrapColumn(20);
+    ed->setSoftWrap(true);
+    ed->grab();
+    CHECK(ed->screenLineCount() >= 3);
+    const auto rows = [&] {
+        const QImage img = ed->viewport()->grab().toImage().convertToFormat(QImage::Format_RGB32);
+        std::vector<int> n(ed->screenLineCount());
+        for (int y = 0; y < img.height(); ++y)
+            for (int x = 0; x < img.width(); ++x) {
+                const QRgb v = img.pixel(x, y);
+                const int l = int(y / img.devicePixelRatio() / ed->lineHeight());
+                if (qRed(v) > 200 && qBlue(v) > 200 && qGreen(v) < 120 && l < int(n.size())) ++n[l];
+            }
+        return n;
+    };
+    ed->addUnderline({{0, 10}, {0, 30}}, c);  // over the first wrap
+    auto n = rows();
+    CHECK(n[0] > 0 && n[1] > 0 && n[2] == 0);
+    ed->clearUnderlines();
+    // A place exactly at the wrap is drawn once.
+    ed->addUnderline({{0, 20}, {0, 20}}, c);
+    n = rows();
+    CHECK_EQ(int(n[0] > 0) + int(n[1] > 0) + int(n[2] > 0), 1);
+    delete ed;
+}
+
 TEST(a_click_in_the_lane_reports_the_row_and_is_not_a_text_click) {
     auto *ed = makeEditor(kTen);
     ed->setMarkerLaneVisible(true);

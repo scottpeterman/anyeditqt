@@ -207,6 +207,23 @@ public:
     void clearRowHighlights();
     int rowHighlightRow(int id) const;
 
+    // A wavy line under a range: a language server's error or warning. Drawn
+    // over the text and every band. Both ends are anchored: text typed at
+    // either end is outside it, text typed within it is inside, and removing
+    // all of its text leaves nothing drawn. An empty range is a place where
+    // something is missing (the ':' after "def f()") and is drawn one
+    // character wide, past the end of the line if that is where it is; text
+    // typed there pushes it along.
+    //
+    // The range is clamped into the document. Returns an id > 0, or 0 if it
+    // starts below the last row or ends before it starts. Cleared by setText()
+    // and openFile(), as row highlights are.
+    int addUnderline(const aced::Range &r, const QColor &color);
+    bool removeUnderline(int id);
+    void clearUnderlines();
+    // Where it is now; {{-1, -1}, {-1, -1}} for an unknown id.
+    aced::Range underlineRange(int id) const;
+
     // The row whose marker lane is under a viewport point, or -1: the lane is
     // hidden, the point is outside it, beside a continuation line, or below
     // the last row.
