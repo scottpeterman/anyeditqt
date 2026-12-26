@@ -52,6 +52,8 @@ public:
     QString text() const;
     void setText(const QString &text);
     bool openFile(const QString &path, QString *error = nullptr);
+    // Replaces the file only once all of it is written, and with the line
+    // endings (LF or CRLF) that openFile() found.
     bool saveFile(const QString &path, QString *error = nullptr);
 
     // The corpus is shared, not owned: one process, one 7MB corpus, however

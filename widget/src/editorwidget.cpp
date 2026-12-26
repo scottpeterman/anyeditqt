@@ -9,8 +9,10 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QSaveFile>
 #include <QScrollBar>
 #include <QTextStream>
+#include <QThread>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
@@ -89,6 +91,9 @@ struct EditorWidget::Impl {
     // off and nothing is folded, which is the common case.
     aced::LineMap map;
     bool modified = false;
+    // How the file ended its lines. The document holds rows, not endings, so
+    // openFile() notes it here for saveFile() to put back.
+    bool crlf = false;
     // A press on a fold marker is not the start of a text drag. Without this
     // the next mouse-move with the button down selects from wherever the
     // cursor happened to be to wherever the pointer went.
@@ -321,25 +326,47 @@ bool EditorWidget::openFile(const QString &path, QString *error) {
         if (error) *error = f.errorString();
         return false;
     }
-    setText(QString::fromUtf8(f.readAll()));
+    const QByteArray bytes = f.readAll();
+    setText(QString::fromUtf8(bytes));
+    // Mixed endings are saved as whichever the file had more of.
+    const auto crlf = bytes.count("\r\n");
+    d_->crlf = crlf > bytes.count('\n') - crlf;
     const std::string m = aced::Grammar::modeForFilename(path.toStdString());
     setMode(QString::fromStdString(m));
     return true;
 }
 
 bool EditorWidget::saveFile(const QString &path, QString *error) {
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        if (error) *error = f.errorString();
-        return false;
+    QByteArray bytes = QByteArray::fromStdString(d_->doc.text());
+    if (d_->crlf) bytes.replace("\n", "\r\n");
+    // Written beside the file and renamed over it, so a full disk or a crash
+    // half way leaves the old one whole. Flushed by hand first: up to 16 KB
+    // waits in a buffer, and when writing THAT fails commit() doesn't notice
+    // (Qt 6.4) and puts an empty file in place of the old one.
+    QString why;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        // On Windows a virus scanner or an indexer can hold the file for a
+        // moment, and the rename is refused until it lets go.
+        if (attempt > 0) QThread::msleep(25u << attempt);
+        QSaveFile f(path);
+        // A folder that takes no new files can still hold one that is writable.
+        f.setDirectWriteFallback(true);
+        if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size() ||
+            !f.flush()) {
+            if (error) *error = f.errorString();
+            return false;
+        }
+        if (f.commit()) {
+            setModified(false);
+            return true;
+        }
+        why = f.errorString();
+#ifndef Q_OS_WIN
+        break;
+#endif
     }
-    const QByteArray bytes = QByteArray::fromStdString(d_->doc.text());
-    if (f.write(bytes) != bytes.size()) {
-        if (error) *error = f.errorString();
-        return false;
-    }
-    setModified(false);
-    return true;
+    if (error) *error = why;
+    return false;
 }
 
 void EditorWidget::setGrammar(const aced::Grammar *grammar) {
