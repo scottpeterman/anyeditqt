@@ -6,8 +6,8 @@ stores, and a repo carrying 26 MB binaries per version is a repo nobody wants to
 clone.
 
 So the shape is: bump the version, tag that commit, push both. GitHub Actions
-(`.github/workflows/build.yml`) builds, tests and packages on all three
-platforms and publishes the release.
+(`.github/workflows/build.yml`) builds, tests and packages on Linux and Windows
+and publishes the release. The Mac package is made on a Mac and added to it.
 
 ## 1. One version number
 
@@ -37,7 +37,6 @@ tar.gz)" to every release from the tag.
 | Runner        | Qt     | Tests          | Package                             |
 |---------------|--------|----------------|-------------------------------------|
 | ubuntu-22.04  | 6.10.3 | cmake + ctest  | `bundle-linux.sh` -> `.tar.gz`      |
-| macos-15 arm64| 6.10.3 | cmake + ctest  | `bundle-mac.sh --zip` -> `.zip`     |
 | windows-2022  | 6.10.3 | Ninja + ctest  | `bundle-windows.bat --zip` -> `.zip`|
 
 Each bundle script writes a matching `.sha256` with a bare filename inside, so
@@ -57,9 +56,25 @@ platform/Qt line and the first-launch notes below.
 **Asset names cannot be changed once anyone has linked one.** They are
 `anyedit-<version>-<os>-<arch>.<ext>` across all three platforms; keep it.
 
-### By hand
+### macOS, by hand
 
-The scripts still run locally, e.g. when CI is down or for a `.dmg`:
+CI does not build macOS: GitHub often had no arm64 Mac free, and a job that never
+started held up the release. The bundle script does not run the tests, so the
+`cmake` and `ctest` lines do. The last one needs the release to exist, so wait for
+the tag's run to publish it.
+
+```bash
+git fetch --tags && git checkout v<ver>
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_WIDGET=ON -DBUILD_PROBES=ON -DACED_BUILD_TESTS=ON -DCMAKE_PREFIX_PATH=~/Qt/6.10.3/macos
+cmake --build build --parallel && ctest --test-dir build --output-on-failure
+./scripts/bundle-mac.sh --qt ~/Qt/6.10.3/macos --zip
+gh release upload v<ver> dist/anyedit-<ver>-macos-arm64.zip dist/anyedit-<ver>-macos-arm64.zip.sha256
+```
+
+### The rest by hand
+
+The other scripts run locally too, e.g. when CI is down, and the Mac one also
+makes a `.dmg`:
 
 ```bash
 ./scripts/bundle-linux.sh              # dist/anyedit-<ver>-linux-x86_64.tar.gz
