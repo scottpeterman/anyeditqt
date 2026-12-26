@@ -188,6 +188,8 @@ TEST(every_language_in_the_corpus_can_be_read) {
     }
 }
 
+// The raw strings are in variables because MSVC loses its place in one that is
+// a macro's argument.
 TEST(a_corpus_is_split_where_its_languages_are) {
     Grammar g;
     CHECK(g.loadString(kTiny));
@@ -197,7 +199,8 @@ TEST(a_corpus_is_split_where_its_languages_are) {
     CHECK(g.tokenizer("c") == nullptr);
     // Brackets, quotes and backslashes in a string are not structure, and a
     // name can have escapes.
-    CHECK(g.loadString(R"( {"q\u0041" : {"start":[{"regex":"[{\"}\\\\]","token":"br}ace\\"}]} , "z":{}} )"));
+    const char *raw1 = R"( {"q\u0041" : {"start":[{"regex":"[{\"}\\\\]","token":"br}ace\\"}]} , "z":{}} )";
+    CHECK(g.loadString(raw1));
     CHECK(g.has("qA"));
     CHECK(g.has("z"));
     CHECK_EQ(typeOf(g, "qA", "{"), std::string("br}ace\\"));
@@ -226,7 +229,8 @@ TEST(a_corpus_that_is_cut_off_or_not_one_is_refused) {
 
 TEST(a_mistake_in_one_grammar_is_that_languages_only) {
     Grammar g;
-    CHECK(g.loadString(R"({"bad":{"start": oops},"b":{"start":[{"regex":"x","token":"two"}]}})"));
+    const char *raw2 = R"({"bad":{"start": oops},"b":{"start":[{"regex":"x","token":"two"}]}})";
+    CHECK(g.loadString(raw2));
     CHECK(g.tokenizer("bad") == nullptr);
     CHECK_EQ(typeOf(g, "b", "x"), std::string("two"));
 }
