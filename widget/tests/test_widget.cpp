@@ -28,7 +28,16 @@
 #include <QContextMenuEvent>
 #include <QKeyEvent>
 #include <QElapsedTimer>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
 #include <QScrollBar>
+
+#ifdef Q_OS_UNIX
+#include <signal.h>
+#include <sys/resource.h>
+#endif
 
 #include "aced/search.h"
 
@@ -60,6 +69,16 @@ void key(EditorWidget *ed, int k, Qt::KeyboardModifiers mods = Qt::NoModifier,
 
 void type(EditorWidget *ed, const QString &s) {
     for (const QChar &c : s) key(ed, c.unicode(), Qt::NoModifier, QString(c));
+}
+
+void put(const QString &path, const QByteArray &bytes) {
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) f.write(bytes);
+}
+
+std::string bytesOf(const QString &path) {
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll().toStdString() : std::string("<unreadable>");
 }
 
 }  // namespace
@@ -2008,3 +2027,91 @@ TEST(read_only_leaves_the_host_able_to_load_text) {
     CHECK_EQ(ed->text().toStdString(), std::string("new"));
     delete ed;
 }
+
+TEST(save_keeps_the_line_endings_the_file_had) {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("a.py");
+    auto *ed = makeEditor();
+    const struct { const char *before, *after; } files[] = {
+        {"a\r\nb\r\n", "Xa\r\nb\r\n"},
+        {"a\nb\n", "Xa\nb\n"},
+        {"a\r\nb\r\nc\n", "Xa\r\nb\r\nc\r\n"},  // mixed: the one there is more of
+        {"a", "Xa"},
+    };
+    for (const auto &f : files) {  // one editor, so nothing is left from the last file
+        put(path, f.before);
+        CHECK(ed->openFile(path));
+        type(ed, "X");
+        CHECK(ed->saveFile(path));
+        CHECK_EQ(bytesOf(path), std::string(f.after));
+        CHECK(!ed->isModified());
+    }
+    delete ed;
+}
+
+TEST(save_replaces_the_file_whole_or_not_at_all) {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("a.py");
+    put(path, "old");
+#ifdef Q_OS_UNIX
+    QFile::setPermissions(path, QFile::permissions(path) | QFile::ExeOwner);
+    const auto perms = QFile::permissions(path);
+    const QString link = dir.filePath("link.py");
+    CHECK(QFile::link(path, link));
+#endif
+    auto *ed = makeEditor();
+    CHECK(ed->openFile(path));
+    type(ed, "X");
+    QFile before(path);  // the old file, still open: a replace leaves it as it was
+#ifdef Q_OS_UNIX
+    CHECK(before.open(QIODevice::ReadOnly));
+    CHECK(ed->saveFile(link));  // through a link, which stays one
+    CHECK_EQ(before.readAll().toStdString(), std::string("old"));
+    CHECK(QFileInfo(link).isSymLink());
+    CHECK(QFile::permissions(path) == perms);
+#else
+    CHECK(ed->saveFile(path));
+#endif
+    CHECK_EQ(bytesOf(path), std::string("Xold"));
+    // Nothing left beside it.
+    CHECK(QDir(dir.path()).entryList({"*.py.*"}, QDir::Files | QDir::Hidden).isEmpty());
+
+    type(ed, "Y");
+    QString why;
+    CHECK(!ed->saveFile(dir.filePath("no/such/folder/a.py"), &why));
+    CHECK(!why.isEmpty());
+    CHECK(ed->isModified());
+    delete ed;
+}
+
+#ifdef Q_OS_UNIX
+// A limit on the size of a file stands in for a full disk: writes fail the
+// same way. Small enough to sit in QFile's buffer, and too big for it.
+TEST(save_that_runs_out_of_room_says_so_and_leaves_the_file) {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("a.py");
+    auto *ed = makeEditor();
+    for (int size : {2000, 100000}) {
+        put(path, "old");
+        CHECK(ed->openFile(path));
+        ed->document()->insert({0, 0}, std::string(size, 'b'));
+        ed->setModified(true);
+        rlimit was{};
+        getrlimit(RLIMIT_FSIZE, &was);
+        rlimit now = was;
+        now.rlim_cur = 1000;
+        auto handler = signal(SIGXFSZ, SIG_IGN);
+        setrlimit(RLIMIT_FSIZE, &now);
+        QString why;
+        const bool ok = ed->saveFile(path, &why);
+        setrlimit(RLIMIT_FSIZE, &was);
+        signal(SIGXFSZ, handler);
+        CHECK(!ok);
+        CHECK(!why.isEmpty());
+        CHECK(ed->isModified());
+        CHECK_EQ(bytesOf(path), std::string("old"));
+        CHECK_EQ(int(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden).size()), 1);
+    }
+    delete ed;
+}
+#endif
