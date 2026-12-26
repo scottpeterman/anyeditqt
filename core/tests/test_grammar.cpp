@@ -1,6 +1,10 @@
 // tests/test_grammar.cpp
 #include "aced/grammar.h"
 
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+
 #include "aced/document.h"
 #include "aced/tokenizer.h"
 #include "harness.h"
@@ -151,4 +155,91 @@ TEST(tokens_tile_the_line_in_every_mode) {
     if (holes && !firstBad.empty())
         std::fprintf(stderr, "    first: %s\n", firstBad.c_str());
     CHECK_EQ(holes, 0);
+}
+
+namespace {
+std::string readAll(const std::string &path) {
+    std::ifstream f(path, std::ios::binary);
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+void writeAll(const std::string &path, const std::string &text) {
+    std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+}
+std::string typeOf(const Grammar &g, const std::string &mode, const std::string &line) {
+    const Tokenizer *tk = g.tokenizer(mode);
+    if (!tk) return "<null>";
+    const auto r = tk->tokenize(line, "start");
+    return r.tokens.empty() ? "" : r.tokens[0].type;
+}
+const char *kTiny =
+    R"({"a": {"start": [{"regex": "x", "token": "one"}]}, "b":{"start":[{"regex":"x","token":"two"}]}})";
+}  // namespace
+
+TEST(every_language_in_the_corpus_can_be_read) {
+    Grammar file, text;
+    CHECK(file.loadFile(ACED_GRAMMARS_PATH));
+    CHECK(text.loadString(readAll(ACED_GRAMMARS_PATH)));
+    CHECK(file.modes() == text.modes());
+    CHECK(text.tokenizer("python") != nullptr);
+    for (const std::string &m : file.modes()) {
+        CHECK(file.tokenizer(m) != nullptr);
+    }
+}
+
+TEST(a_corpus_is_split_where_its_languages_are) {
+    Grammar g;
+    CHECK(g.loadString(kTiny));
+    CHECK_EQ(g.modes().size(), size_t(2));
+    CHECK_EQ(typeOf(g, "a", "x"), std::string("one"));
+    CHECK_EQ(typeOf(g, "b", "x"), std::string("two"));
+    CHECK(g.tokenizer("c") == nullptr);
+    // Brackets, quotes and backslashes in a string are not structure, and a
+    // name can have escapes.
+    CHECK(g.loadString(R"( {"q\u0041" : {"start":[{"regex":"[{\"}\\\\]","token":"br}ace\\"}]} , "z":{}} )"));
+    CHECK(g.has("qA"));
+    CHECK(g.has("z"));
+    CHECK_EQ(typeOf(g, "qA", "{"), std::string("br}ace\\"));
+    CHECK(g.loadString("{}"));
+    CHECK(g.modes().empty());
+}
+
+TEST(a_corpus_that_is_cut_off_or_not_one_is_refused) {
+    const std::string whole = kTiny;
+    for (size_t n = 0; n < whole.size(); ++n) {
+        Grammar g;
+        CHECK(!g.loadString(whole.substr(0, n)));
+        CHECK(!g.error().empty());
+    }
+    for (const char *bad : {"[]", "null", "{\"a\":1}", "{\"a\":{}}x", "{\"a\":{},}", "{\"a\":{]}",
+                            "{\"a\" {}}", "{a:{}}"}) {
+        Grammar g;
+        CHECK(!g.loadString(bad));
+    }
+    // A failed load leaves the languages there were.
+    Grammar g;
+    CHECK(g.loadString(kTiny));
+    CHECK(!g.loadString("{"));
+    CHECK(g.has("a"));
+}
+
+TEST(a_mistake_in_one_grammar_is_that_languages_only) {
+    Grammar g;
+    CHECK(g.loadString(R"({"bad":{"start": oops},"b":{"start":[{"regex":"x","token":"two"}]}})"));
+    CHECK(g.tokenizer("bad") == nullptr);
+    CHECK_EQ(typeOf(g, "b", "x"), std::string("two"));
+}
+
+TEST(a_corpus_replaced_while_in_use_is_read_again) {
+    const std::string path = "test_grammar_replaced.json";
+    writeAll(path, kTiny);
+    Grammar g;
+    CHECK(g.loadFile(path));
+    const Tokenizer *a = g.tokenizer("a");
+    writeAll(path, R"({"first":{"start":[]},"b":{"start":[{"regex":"x","token":"new"}]}})");
+    CHECK_EQ(typeOf(g, "b", "x"), std::string("new"));
+    CHECK(g.tokenizer("a") == a);  // what is in use stays
+    std::remove(path.c_str());
+    CHECK(g.tokenizer("first") == nullptr);  // gone, and no more than that
 }

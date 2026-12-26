@@ -22,7 +22,10 @@ class Tokenizer;
 // inherits it or has to agree on its version.
 //
 // Tokenizers are built on demand and cached, because building one compiles
-// every regex in the grammar (5ms for javascript, once).
+// every regex in the grammar (5ms for javascript, once). So is the JSON behind
+// them: loading notes where each language is in the file, and a language is
+// read and parsed when it is first asked for. All of them parsed took 88 MB.
+// The file therefore has to stay where it is. It can be replaced.
 class Grammar {
 public:
     Grammar();
@@ -33,7 +36,8 @@ public:
 
     // Both return false and set error() rather than throwing: a malformed or
     // missing grammar file is a normal runtime condition for a shipped editor,
-    // not an exceptional one.
+    // not an exceptional one. A mistake inside one grammar is not found here:
+    // tokenizer() is null for that language, and the others work.
     bool loadFile(const std::string &path);
     bool loadString(const std::string &json);
 
@@ -42,7 +46,7 @@ public:
     bool has(const std::string &mode) const;
     std::vector<std::string> modes() const;
 
-    // Null if the mode is unknown. The Grammar owns the returned Tokenizer and
+    // Null if the mode is unknown, or can't be read. The Grammar owns the returned Tokenizer and
     // keeps it alive until the Grammar is destroyed.
     const Tokenizer *tokenizer(const std::string &mode) const;
 
