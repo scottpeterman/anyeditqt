@@ -120,6 +120,7 @@ add_library(aced_core
     src/linemap.cpp
     src/tokenchain.cpp
     src/foldmode.cpp
+    src/foldscan.cpp
 )
 add_library(aced::core ALIAS aced_core)
 

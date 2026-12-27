@@ -258,6 +258,195 @@ TEST(a_python_block_does_not_end_inside_a_triple_quoted_string) {
     CHECK_FOLD(f, 0, 4);
 }
 
+// Every fold in `text`, as "header-end" in rows counted from 0, and a check that
+// the marker and the fold agree on every row.
+std::string foldsOf(const std::string &mode, const std::string &text) {
+    Fixture f(mode, text);
+    std::string out;
+    for (int r = 0; r < f.doc.lineCount(); ++r) {
+        FoldRange fr;
+        const bool folds = f.range(r, &fr);
+        if (folds != (f.widget(r) == FoldWidget::Start)) out += "MARKER? ";
+        if (folds) out += std::to_string(r) + "-" + std::to_string(fr.endRow) + " ";
+    }
+    return out;
+}
+
+TEST(a_python_def_over_several_lines_folds_from_the_def) {
+    const char *text =
+        "def f(\n"             // 0
+        "    a: int,\n"
+        "    b=2,\n"
+        ") -> int:\n"          // 3
+        "    if a:\n"          // 4
+        "        return b\n"
+        "    return a\n"       // 6
+        "\n"
+        "class C(A,\n"         // 8
+        "        B):\n"
+        "    x = 1\n"          // 10
+        "if (a and\n"          // 11
+        "        b):\n"
+        "    pass\n";
+    CHECK_EQ(foldsOf("python", text), std::string("0-6 4-5 8-10 11-13 "));
+}
+
+TEST(python_imports_calls_and_literals_fold) {
+    const char *text =
+        "from typing import (\n"  // 0
+        "    Any,\n"
+        ")\n"                     // 2
+        "x = call(\n"             // 3
+        "    {\n"                 // 4
+        "        'a': 1,\n"
+        "    }, {\n"              // 6
+        "        'b': 2,\n"
+        "    },\n"                // 8
+        ")\n"                     // 9
+        "y = f(1,\n"              // 10: a wrapped line, no marker
+        "      2)\n"
+        "z = f(1,\n"              // 12: enough to hide
+        "      2,\n"
+        "      3,\n"
+        "      4)\n"
+        "s = a + \\\n"
+        "    b\n";
+    CHECK_EQ(foldsOf("python", text), std::string("0-2 3-9 4-5 6-8 12-15 "));
+}
+
+TEST(a_python_docstring_folds_whole_and_its_text_opens_nothing) {
+    const char *text =
+        "\"\"\"Module.\n"      // 0
+        "\n"
+        "Args:\n"
+        "    x:\n"
+        "      y (\n"
+        "\"\"\"\n"             // 5
+        "def f():\n"           // 6
+        "    r'''One line.'''\n"
+        "    s = \"\"\"\n"     // 8
+        "def not_code():\n"
+        "    \"\"\"  # end:\n" // 10
+        "    return s\n"
+        "x = 1\n";
+    CHECK_EQ(foldsOf("python", text), std::string("0-5 6-11 8-10 "));
+}
+
+TEST(python_comments_and_strings_do_not_open_a_fold) {
+    const char *text =
+        "# A note about this:\n"
+        "x = 'a: # b:'\n"
+        "y = '(['\n"
+        "# more:\n"
+        "    # and:\n"
+        "z = 1\n";
+    CHECK_EQ(foldsOf("python", text), std::string(""));
+}
+
+TEST(a_comment_at_the_margin_does_not_end_a_python_block) {
+    const char *text =
+        "def f():\n"           // 0
+        "    a()\n"
+        "#    b()\n"
+        "    c()\n"            // 3
+        "\n"
+        "# About g.\n"
+        "def g():\n"           // 6
+        "    pass\n";
+    CHECK_EQ(foldsOf("python", text), std::string("0-3 6-7 "));
+}
+
+TEST(an_unclosed_python_bracket_leaves_the_code_below_it_foldable) {
+    const char *text =
+        "x = foo(\n"
+        "\n"
+        "def f():\n"           // 2
+        "    y = bar(1,\n"
+        "    return y\n"       // 4
+        "class C:\n"           // 5
+        "    pass\n";
+    CHECK_EQ(foldsOf("python", text), std::string("2-4 5-6 "));
+}
+
+TEST(yaml_folds_by_indentation_and_same_indent_lists) {
+    const char *text =
+        "# Build:\n"
+        "on:\n"                // 1
+        "  push:\n"            // 2
+        "    branches: [main]\n"
+        "jobs:  # all\n"       // 4
+        "- name: a\n"          // 5
+        "  run: |\n"           // 6
+        "    # not a comment\n"
+        "\n"
+        "    ls\n"             // 9
+        "# between\n"
+        "- b\n"                // 11
+        "\n"
+        "# About c\n"
+        "c: 1\n";
+    CHECK_EQ(foldsOf("yaml", text), std::string("1-3 2-3 4-11 5-9 6-9 "));
+}
+
+TEST(toml_folds_sections_and_arrays) {
+    const char *text =
+        "top = 1\n"
+        "[project]\n"          // 1
+        "name = 'C:\\'\n"
+        "deps = [\n"           // 3
+        "  \"a[x]\",\n"
+        "]\n"                  // 5
+        "\n"
+        "# Tools.\n"
+        "[tool.x]\n"           // 8
+        "s = \"\"\"\n"         // 9
+        "[no]\n"
+        "\"\"\"\n"             // 11
+        "[[empty]]\n"
+        "\n"
+        "[last]  # end\n"      // 14
+        "a = 1\n";
+    CHECK_EQ(foldsOf("toml", text), std::string("1-5 3-5 8-11 9-11 14-15 "));
+}
+
+TEST(ini_folds_sections_and_values_below_their_key) {
+    const char *text =
+        "[metadata]\n"         // 0
+        "name = x\n"
+        "\n"
+        "; Options.\n"
+        "[options]\n"          // 4
+        "install_requires =\n" // 5
+        "    a\n"
+        "    b\n"              // 7
+        "zip = no\n";          // 8
+    CHECK_EQ(foldsOf("ini", text), std::string("0-1 4-8 5-7 "));
+}
+
+TEST(markdown_folds_headings_and_code_fences) {
+    const char *text =
+        "# Title\n"            // 0
+        "text\n"
+        "## A\n"               // 2
+        "```bash\n"            // 3
+        "# not a heading\n"
+        "```\n"                // 5
+        "\n"
+        "## Empty\n"
+        "## B\n"               // 8
+        "#hashtag\n"
+        "# Next\n";
+    CHECK_EQ(foldsOf("markdown", text), std::string("0-9 2-5 3-5 8-9 "));
+}
+
+TEST(an_edit_above_a_row_changes_what_that_row_opens) {
+    Fixture f("python", "x = 1\ndef f():\n    pass\n");
+    CHECK(f.widget(1) == FoldWidget::Start);
+    f.doc.insert({0, 5}, "\n\"\"\"");       // everything below is a string now
+    f.src->invalidateFrom(0);
+    CHECK(f.widget(2) == FoldWidget::None);
+}
+
 // --- indentation (coffee family) -------------------------------------------
 
 TEST(an_indented_block_folds_in_an_indentation_mode) {
@@ -313,7 +502,7 @@ TEST(the_expected_number_of_corpus_modes_have_a_fold_mode) {
                  static_cast<int>(corpus().modes().size()));
     // Drops only if the table is regenerated against a newer ace. A fall is a
     // regression; a rise is a new fold mode and this number moves with it.
-    CHECK_EQ(n, 115);
+    CHECK_EQ(n, 119);
 }
 
 TEST(folding_works_with_no_tokenizer_at_all) {

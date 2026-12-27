@@ -12,10 +12,11 @@
 // widget hides whole rows: [startRow + 1, endRow]. Anything below that treats a
 // column as approximate is doing so deliberately.
 //
-// COVERAGE. 115 of the 198 corpus modes, via three fold modes:
+// COVERAGE. 119 of the 198 corpus modes. From ace, three fold modes:
 //   CStyle    98 modes -- brackets and block comments, plus //#region
 //   Indent    15 modes -- CoffeeScript-family, indentation and # comment runs
-//   Pythonic   2 modes -- a trailing ':' or bracket, then indentation
+//   Pythonic   1 mode  -- a trailing ':' or bracket, then indentation
+// and Python, YAML, TOML, INI and Markdown each have their own, in foldscan.cpp.
 // The rest resolve to nullptr and simply have no fold widgets. Ace has 24 more
 // fold modes; xml/html is the big one still missing and is the next to port.
 #pragma once
@@ -51,6 +52,12 @@ public:
     // mode must still work without them -- plain text is a mode like any
     // other -- it just cannot tell a brace in a comment from a real one.
     virtual const std::vector<TokenSpan> &tokens(int row) const = 0;
+
+    // What a fold mode has to know at the start of `row` about the rows above
+    // it, as one int: 0 at the top of the document, then step(line, carry) for
+    // each row in turn. For modes that do their own scanning.
+    using CarryStep = int (*)(const std::string &line, int carry);
+    virtual int carry(int row, CarryStep step) const = 0;
 };
 
 class FoldMode {
@@ -68,7 +75,7 @@ public:
 };
 
 // Null for a mode with no fold support, which callers must handle: it is the
-// normal state for 83 of the 198 modes and for plain text.
+// normal state for 79 of the 198 modes and for plain text.
 const FoldMode *foldModeFor(const std::string &mode);
 
 // A FoldSource over a live Document, with tokens from a TokenChain. Neither is
@@ -83,10 +90,19 @@ public:
     int lineCount() const override;
     const std::string &line(int row) const override;
     const std::vector<TokenSpan> &tokens(int row) const override;
+    int carry(int row, CarryStep step) const override;
+
+    // `row` was edited. The carry into it still stands; those below are gone.
+    // Whoever calls TokenChain::invalidateFrom() calls this as well.
+    void invalidateFrom(int row);
 
 private:
     const Document *doc_;
     const TokenChain *chain_;
+    // carry_[r] is the carry into row r. As long as it has been asked for and
+    // no longer, so a mode that never asks costs nothing.
+    mutable std::vector<int> carry_;
+    mutable CarryStep step_ = nullptr;
 };
 
 // --- pieces the fold modes share, exposed because they are worth testing ----

@@ -6,6 +6,7 @@
 
 #include "aced/document.h"
 #include "aced/tokenchain.h"
+#include "aced/foldscan.h"
 
 namespace aced {
 
@@ -569,7 +570,7 @@ private:
 
 // --- the table -------------------------------------------------------------
 
-enum class Kind { CStyle, Indent, Pythonic };
+enum class Kind { CStyle, Indent, Pythonic, Python, Yaml, Toml, Ini, Markdown };
 
 const FoldMode *modeFor(Kind k) {
     // ace passes {start,end} to CStyleFoldMode for three modes (perl, raku,
@@ -583,12 +584,24 @@ const FoldMode *modeFor(Kind k) {
         case Kind::CStyle: return &cstyle;
         case Kind::Indent: return &indent;
         case Kind::Pythonic: return &pythonic;
+        case Kind::Python: return pythonFoldMode();
+        case Kind::Yaml: return yamlFoldMode();
+        case Kind::Toml: return tomlFoldMode();
+        case Kind::Ini: return iniFoldMode();
+        case Kind::Markdown: return markdownFoldMode();
     }
     return nullptr;
 }
 
 const std::unordered_map<std::string, Kind> &table() {
     static const std::unordered_map<std::string, Kind> t = {
+        // Ours, from foldscan.cpp. FIRST, because the first entry for a name
+        // is the one kept, and ace's table below has python too.
+        {"python", Kind::Python},
+        {"yaml", Kind::Yaml},
+        {"toml", Kind::Toml},
+        {"ini", Kind::Ini},
+        {"markdown", Kind::Markdown},
 #include "foldtable.inc"
     };
     return t;
@@ -607,6 +620,23 @@ const std::string &DocumentFoldSource::line(int row) const {
 const std::vector<TokenSpan> &DocumentFoldSource::tokens(int row) const {
     static const std::vector<TokenSpan> kEmpty;
     return chain_ ? chain_->tokens(row) : kEmpty;
+}
+
+int DocumentFoldSource::carry(int row, CarryStep step) const {
+    if (!doc_ || !step || row <= 0 || row >= doc_->lineCount()) return 0;
+    if (step != step_) {
+        carry_.clear();
+        step_ = step;
+    }
+    if (carry_.empty()) carry_.push_back(0);
+    while (static_cast<int>(carry_.size()) <= row)
+        carry_.push_back(step(doc_->line(static_cast<int>(carry_.size()) - 1), carry_.back()));
+    return carry_[static_cast<size_t>(row)];
+}
+
+void DocumentFoldSource::invalidateFrom(int row) {
+    const size_t keep = static_cast<size_t>(std::max(0, row)) + 1;
+    if (carry_.size() > keep) carry_.resize(keep);
 }
 
 const FoldMode *foldModeFor(const std::string &mode) {

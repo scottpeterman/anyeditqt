@@ -120,7 +120,7 @@ public:
 
     // --- folding ---------------------------------------------------------
     //
-    // The fold mode comes from setMode(); 115 of the 198 corpus modes have
+    // The fold mode comes from setMode(); 119 of the 198 corpus modes have
     // one and the rest report false everywhere, which is a normal state and
     // not an error. Fold ranges are ace's; hiding the rows is aced::LineMap.
     //
