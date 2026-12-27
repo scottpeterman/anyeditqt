@@ -112,7 +112,7 @@ library path so the bundled Qt is used rather than any system copy.
 
 Keep them about what changed and what is not there yet. The gap list in
 `README.md` ("Not there yet") is honest and should stay that way in the notes: IME preedit,
-multi-cursor, word-wise Ctrl+arrow, bracket matching, xml/html folding,
+multi-cursor, bracket matching, xml/html folding,
 multi-line search, and detecting that a file changed on disk.
 
 State the platform each artifact was built on and the Qt version it carries.

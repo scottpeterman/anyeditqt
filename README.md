@@ -107,13 +107,14 @@ shown next to each item in the menus. The editor-specific ones:
 | Action | Shortcut |
 |---|---|
 | Indent / unindent selection | Ctrl+] / Ctrl+[ |
+| Move / select by word | Ctrl+Left/Right / Ctrl+Shift+Left/Right |
 | Fold / unfold | Ctrl+Shift+[ / Ctrl+Shift+] |
 | Word wrap on/off | Alt+Z |
 | Reset font size | Ctrl+0 |
 | Settings | Ctrl+, |
 | Close find bar | Esc |
 
-On macOS, Ctrl in this table is Cmd.
+On macOS, Ctrl in this table is Cmd, except that by word is Option+Left/Right.
 
 ## Settings
 
@@ -153,7 +154,7 @@ separately in `~/.anyeditqt/recent.json`.
 
 So you know before you hit it:
 
-- No multi-cursor, bracket matching, or Ctrl+Left/Right word jumps.
+- No multi-cursor or bracket matching.
 - Search matches within a single line; a pattern can't span lines.
 - No folding for XML/HTML.
 - No warning when an open file is changed on disk by another program.
