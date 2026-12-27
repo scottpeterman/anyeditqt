@@ -42,6 +42,42 @@ bool isWordByte(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
            || c == '_' || static_cast<unsigned char>(c) >= 0x80;
 }
+
+// Where Ctrl+Left and Ctrl+Right stop on a line. Whitespace is stepped over,
+// then one run of word characters or one run of punctuation: forwards that ends
+// after a word, backwards at the start of one, so extending a selection takes
+// whole words in either direction. Every byte of a multibyte character is a word
+// byte, so neither can stop inside one.
+bool isBlankByte(char c) { return c == ' ' || c == '\t' || c == '\r'; }
+
+int wordEndAfter(const std::string &line, int column) {
+    const int n = static_cast<int>(line.size());
+    int c = column;
+    while (c < n && isBlankByte(line[c])) ++c;
+    if (c >= n) return n;
+    const bool word = isWordByte(line[c]);
+    while (c < n && !isBlankByte(line[c]) && isWordByte(line[c]) == word) ++c;
+    return c;
+}
+
+int wordStartBefore(const std::string &line, int column) {
+    int c = column;
+    while (c > 0 && isBlankByte(line[c - 1])) --c;
+    if (c == 0) return 0;
+    const bool word = isWordByte(line[c - 1]);
+    while (c > 0 && !isBlankByte(line[c - 1]) && isWordByte(line[c - 1]) == word) --c;
+    return c;
+}
+
+// By word is Option+arrow on a Mac and Ctrl+arrow everywhere else. On a Mac Qt's
+// ControlModifier is Cmd, and Cmd+arrow goes to the end of the line.
+#ifdef Q_OS_MACOS
+constexpr Qt::KeyboardModifier kWordModifier = Qt::AltModifier;
+constexpr bool kCtrlArrowIsLineEdge = true;
+#else
+constexpr Qt::KeyboardModifier kWordModifier = Qt::ControlModifier;
+constexpr bool kCtrlArrowIsLineEdge = false;
+#endif
 // Document rows to screen lines, for wrapping.
 //
 // THE COUNT OF A ROW THAT HAS NEVER BEEN LAID OUT IS ASSUMED TO BE 1 and is
@@ -1829,25 +1865,40 @@ void EditorWidget::keyPressEvent(QKeyEvent *e) {
         }
     }
 
-    switch (e->key()) {
+    int k = e->key();
+    if (kCtrlArrowIsLineEdge && ctrl) {
+        if (k == Qt::Key_Left) k = Qt::Key_Home;
+        if (k == Qt::Key_Right) k = Qt::Key_End;
+    }
+    const bool byWord = e->modifiers() & kWordModifier;
+
+    switch (k) {
+        // Off the end of a line is the next row ON SCREEN. Beside a collapsed
+        // fold, row +/- 1 is hidden, and the caret would vanish into it.
+        // With nothing visible that way the map answers with a row the other
+        // way, which is the start or end of the document: stay put.
         case Qt::Key_Left:
             if (d_->cursor.column > 0) {
-                int c = aced::Document::utf8Floor(d_->doc.line(d_->cursor.row),
-                                                  d_->cursor.column - 1);
-                moveTo({d_->cursor.row, c});
-            } else if (d_->cursor.row > 0) {
-                moveTo({d_->cursor.row - 1, d_->doc.lineLength(d_->cursor.row - 1)});
+                const std::string &line = d_->doc.line(d_->cursor.row);
+                moveTo({d_->cursor.row,
+                        byWord ? wordStartBefore(line, d_->cursor.column)
+                               : aced::Document::utf8Floor(line, d_->cursor.column - 1)});
+            } else if (const int r = d_->map.prevVisible(d_->cursor.row - 1);
+                       r >= 0 && r < d_->cursor.row) {
+                moveTo({r, d_->doc.lineLength(r)});
             }
             return;
         case Qt::Key_Right: {
             const std::string &line = d_->doc.line(d_->cursor.row);
             if (d_->cursor.column < static_cast<int>(line.size())) {
                 int c = d_->cursor.column + 1;
+                if (byWord) c = wordEndAfter(line, d_->cursor.column);
                 while (c < static_cast<int>(line.size())
                        && (static_cast<unsigned char>(line[c]) & 0xC0) == 0x80) ++c;
                 moveTo({d_->cursor.row, c});
-            } else if (d_->cursor.row < d_->doc.lineCount() - 1) {
-                moveTo({d_->cursor.row + 1, 0});
+            } else if (const int r = d_->map.nextVisible(d_->cursor.row + 1);
+                       r > d_->cursor.row) {
+                moveTo({r, 0});
             }
             return;
         }
