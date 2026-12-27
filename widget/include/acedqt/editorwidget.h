@@ -311,6 +311,9 @@ private:
     qreal textWidth() const;
     // Viewport point to document position, wrapping accounted for.
     aced::Position positionAt(const QPointF &pt) const;
+    void showFoldBody(int row);
+    // Rows added or removed by an edit, carried into the row map.
+    void syncMapRows(const aced::Delta &delta, int rowsMoved);
     // Move the cursor off a row a fold has just hidden. `preferred` is the
     // header row to land on, or -1 for the nearest visible row above.
     void rescueCursor(int preferred);

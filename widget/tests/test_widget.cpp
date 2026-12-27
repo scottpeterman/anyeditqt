@@ -1276,6 +1276,155 @@ TEST(an_edit_that_lands_inside_a_fold_opens_it) {
     delete ed;
 }
 
+// Every hidden row is under a closed header that is on screen, and opening the
+// closed headers one after another, as a reader would, brings every row back.
+bool foldsAreReachable(EditorWidget *ed) {
+    const auto shown = [&](int r) {
+        return ed->screenLineForRow(r + 1) > ed->screenLineForRow(r);
+    };
+    const int n = ed->document()->lineCount();
+    if (!shown(0)) return false;
+    for (int r = 0; r < n; ++r) {
+        const bool nextHidden = r + 1 < n && !shown(r + 1);
+        if (!shown(r)) continue;
+        if (nextHidden != ed->isFolded(r)) return false;
+        if (ed->isFolded(r) && !ed->canFold(r)) return false;
+    }
+    return true;
+}
+bool everyRowComesBack(EditorWidget *ed) {
+    for (int r = 0; r < ed->document()->lineCount(); ++r) ed->unfoldRow(r);
+    return ed->screenLineCount() == ed->document()->lineCount();
+}
+
+TEST(enter_at_the_end_of_a_closed_header_opens_it) {
+    auto *ed = makeFoldable();
+    ed->foldRow(1);
+    ed->setCursor({1, ed->document()->lineLength(1)});
+    key(ed, Qt::Key_Return, Qt::NoModifier, "\r");
+    CHECK(!ed->isFolded(1));
+    CHECK_EQ(ed->screenLineCount(), ed->document()->lineCount());
+    delete ed;
+}
+
+TEST(enter_before_a_closed_header_moves_the_fold_and_undo_brings_it_back) {
+    for (int column : {0, 4}) {
+        auto *ed = makeFoldable();
+        ed->foldRow(1);
+        const int folded = ed->screenLineCount();
+        ed->setCursor({1, column});
+        key(ed, Qt::Key_Return, Qt::NoModifier, "\r");
+        CHECK(!ed->isFolded(1));
+        CHECK(ed->isFolded(2));
+        CHECK_EQ(ed->screenLineCount(), folded + 1);
+        CHECK(foldsAreReachable(ed));
+        CHECK(ed->undoEdit());
+        CHECK(ed->isFolded(1));
+        CHECK_EQ(ed->screenLineCount(), folded);
+        CHECK(foldsAreReachable(ed));
+        delete ed;
+    }
+}
+
+TEST(joining_lines_across_a_closed_fold_opens_it) {
+    auto *ed = makeFoldable();
+    ed->foldRow(1);
+    ed->setCursor({1, ed->document()->lineLength(1)});
+    key(ed, Qt::Key_Delete);                   // pulls the first hidden row up
+    CHECK_EQ(ed->screenLineCount(), ed->document()->lineCount());
+    delete ed;
+
+    ed = makeFoldable();
+    ed->foldRow(1);
+    ed->setCursor({4, 0});
+    key(ed, Qt::Key_Backspace);                // onto the last hidden row
+    CHECK_EQ(ed->screenLineCount(), ed->document()->lineCount());
+    delete ed;
+
+    ed = makeFoldable();
+    ed->foldRow(1);
+    ed->setCursor({1, 0});
+    key(ed, Qt::Key_Backspace);                // the header joins the line above
+    CHECK_EQ(ed->screenLineCount(), ed->document()->lineCount());
+    delete ed;
+}
+
+TEST(a_closed_fold_keeps_its_marker_when_the_header_stops_being_one) {
+    auto *ed = makeFoldable();
+    ed->foldRow(1);
+    ed->setCursor({1, ed->document()->lineLength(1)});
+    key(ed, Qt::Key_Backspace);                // the '{'
+    CHECK(ed->isFolded(1));
+    CHECK(ed->canFold(1));
+    CHECK(ed->toggleFold(1));
+    CHECK_EQ(ed->screenLineCount(), ed->document()->lineCount());
+    CHECK(!ed->canFold(1));                    // open, it is an ordinary line
+    delete ed;
+}
+
+TEST(a_caret_or_a_selection_put_inside_a_fold_opens_it) {
+    auto *ed = makeFoldable();
+    ed->foldRow(1);
+    ed->setSelection({{2, 8}, {2, 9}});        // what Find Next does
+    CHECK(!ed->isFolded(1));
+    ed->foldRow(1);
+    ed->setCursor({3, 0});
+    CHECK(!ed->isFolded(1));
+    delete ed;
+
+    ed = makeFoldable("int f() {\n    a();\n}");
+    ed->foldRow(0);
+    ed->selectAll();                           // no reason to open anything
+    CHECK(ed->isFolded(0));
+    CHECK_EQ(ed->document()->textInRange(ed->selection()), ed->text().toStdString());
+    ed->setCursor({0, 0});
+    key(ed, Qt::Key_End, Qt::ControlModifier);
+    CHECK(!ed->isFolded(0));
+    CHECK_EQ(ed->cursor().row, 2);
+    delete ed;
+}
+
+TEST(no_run_of_edits_leaves_a_row_that_cannot_be_reached) {
+    const char *pieces[] = {"x", "\n", "\n    ", "{\n", "}\n", "    if (z) {\n        q();\n    }\n"};
+    int bad = 0;
+    for (unsigned seed = 1; seed <= 150 && !bad; ++seed) {
+        unsigned state = seed * 2654435761u;
+        const auto rnd = [&](int n) {
+            state = state * 1664525u + 1013904223u;
+            return static_cast<int>((state >> 16) % static_cast<unsigned>(n));
+        };
+        auto *ed = makeFoldable();
+        for (int step = 0; step < 80 && !bad; ++step) {
+            auto *doc = ed->document();
+            const auto pos = [&] {
+                const int r = rnd(doc->lineCount());
+                return Position{r, rnd(doc->lineLength(r) + 1)};
+            };
+            switch (rnd(8)) {
+                case 0: case 1: case 2: ed->toggleFold(rnd(doc->lineCount())); break;
+                case 3: doc->insert(pos(), pieces[rnd(6)]); break;
+                case 4: {
+                    Position a = pos(), b = pos();
+                    if (b < a) std::swap(a, b);
+                    if (b.row - a.row > 3) b = doc->clamp({a.row + 3, 0});
+                    if (a < b) doc->remove({a, b});
+                    break;
+                }
+                case 5: ed->undoEdit(); break;
+                case 6: ed->redoEdit(); break;
+                case 7: ed->foldAll(); break;
+            }
+            if (!foldsAreReachable(ed)) {
+                std::fprintf(stderr, "    seed %u step %d\n", seed, step);
+                ++bad;
+            }
+        }
+        if (!bad && !everyRowComesBack(ed)) ++bad;
+        delete ed;
+    }
+    CHECK_EQ(bad, 0);
+}
+
 TEST(a_fold_survives_an_edit_above_it) {
     auto *ed = makeFoldable();
     ed->foldRow(4);
