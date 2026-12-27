@@ -178,6 +178,60 @@ TEST(shift_arrow_selects) {
     delete ed;
 }
 
+// By word: Option+arrow on a Mac, Ctrl+arrow elsewhere.
+#ifdef Q_OS_MACOS
+constexpr Qt::KeyboardModifier kWord = Qt::AltModifier;
+#else
+constexpr Qt::KeyboardModifier kWord = Qt::ControlModifier;
+#endif
+
+TEST(word_arrows_stop_at_word_and_punctuation_runs) {
+    auto *ed = makeEditor("  foo_1.bar(  x)\nnext");
+    ed->setCursor({0, 0});
+    for (int want : {7, 8, 11, 12, 15, 16}) {
+        key(ed, Qt::Key_Right, kWord);
+        CHECK_EQ(ed->cursor().column, want);
+    }
+    key(ed, Qt::Key_Right, kWord);             // off the end: the next line
+    CHECK_EQ(ed->cursor().row, 1);
+    CHECK_EQ(ed->cursor().column, 0);
+    key(ed, Qt::Key_Left, kWord);
+    CHECK_EQ(ed->cursor().row, 0);
+    for (int want : {15, 14, 11, 8, 7, 2, 0}) {
+        key(ed, Qt::Key_Left, kWord);
+        CHECK_EQ(ed->cursor().column, want);
+    }
+    CHECK(!ed->hasSelection());
+    delete ed;
+}
+
+TEST(shift_word_arrows_select_by_the_word) {
+    auto *ed = makeEditor("alpha beta gamma");
+    ed->setCursor({0, 6});
+    key(ed, Qt::Key_Right, kWord | Qt::ShiftModifier);
+    CHECK_EQ(ed->document()->textInRange(ed->selection()), std::string("beta"));
+    key(ed, Qt::Key_Right, kWord | Qt::ShiftModifier);
+    CHECK_EQ(ed->document()->textInRange(ed->selection()), std::string("beta gamma"));
+    key(ed, Qt::Key_Left, kWord | Qt::ShiftModifier);   // gives the word back
+    CHECK_EQ(ed->document()->textInRange(ed->selection()), std::string("beta "));
+    ed->setCursor({0, 10});
+    key(ed, Qt::Key_Left, kWord | Qt::ShiftModifier);
+    CHECK_EQ(ed->document()->textInRange(ed->selection()), std::string("beta"));
+    delete ed;
+}
+
+TEST(word_arrows_never_stop_inside_a_utf8_sequence) {
+    auto *ed = makeEditor(QString::fromUtf8("caf\u00e9 na\u00efve"));
+    ed->setCursor({0, 0});
+    key(ed, Qt::Key_Right, kWord);
+    CHECK_EQ(ed->cursor().column, 5);
+    key(ed, Qt::Key_Right, kWord);
+    CHECK_EQ(ed->cursor().column, 12);
+    key(ed, Qt::Key_Left, kWord);
+    CHECK_EQ(ed->cursor().column, 6);
+    delete ed;
+}
+
 TEST(typing_over_a_selection_replaces_it) {
     auto *ed = makeEditor("abcdef");
     ed->setSelection({{0, 1}, {0, 4}});
@@ -1067,6 +1121,44 @@ TEST(folding_the_outer_block_hides_the_inner_ones_too) {
     const int before = ed->screenLineCount();
     CHECK(ed->foldRow(0));  // hides rows 1..8
     CHECK_EQ(ed->screenLineCount(), before - 8);
+    delete ed;
+}
+
+TEST(arrows_stay_put_at_either_end_of_the_document) {
+    auto *ed = makeFoldable();
+    for (int pass = 0; pass < 2; ++pass) {     // no fold, then one to the end
+        if (pass == 1) CHECK(ed->foldRow(0));
+        for (Qt::KeyboardModifiers m : {Qt::KeyboardModifiers(), Qt::KeyboardModifiers(kWord)}) {
+            ed->setCursor({0, 0});
+            key(ed, Qt::Key_Left, m);
+            CHECK(ed->cursor() == (Position{0, 0}));
+            ed->setCursor(ed->document()->end());
+            const Position end = ed->cursor();
+            key(ed, Qt::Key_Right, m);
+            CHECK(ed->cursor() == end);
+        }
+    }
+    delete ed;
+    ed = makeEditor("ab");
+    ed->setCursor({0, 2});
+    key(ed, Qt::Key_Right, kWord);
+    CHECK_EQ(ed->cursor().column, 2);
+    delete ed;
+}
+
+TEST(arrows_step_over_a_closed_fold_and_not_into_it) {
+    auto *ed = makeFoldable();
+    CHECK(ed->foldRow(1));   // hides rows 2..3
+    for (Qt::KeyboardModifiers m : {Qt::KeyboardModifiers(), Qt::KeyboardModifiers(kWord)}) {
+        ed->setCursor({1, ed->document()->lineLength(1)});
+        key(ed, Qt::Key_Right, m);
+        CHECK_EQ(ed->cursor().row, 4);
+        CHECK_EQ(ed->cursor().column, 0);
+        key(ed, Qt::Key_Left, m);
+        CHECK_EQ(ed->cursor().row, 1);
+        CHECK_EQ(ed->cursor().column, ed->document()->lineLength(1));
+    }
+    CHECK(ed->isFolded(1));
     delete ed;
 }
 

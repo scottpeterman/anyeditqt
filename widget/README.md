@@ -24,7 +24,7 @@ map in the widget. Nothing declares it and ignores it — there is no
 That is also the one thing the sandbox cannot test at all, so it waits for a
 real box.
 
-Also absent: folding, multi-cursor, find/replace, word-wise Ctrl+arrow, bracket
+Also absent: folding, multi-cursor, find/replace, bracket
 matching, auto-indent beyond carrying leading whitespace.
 
 ## Tests
