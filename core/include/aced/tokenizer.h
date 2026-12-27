@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <memory>
 #include <algorithm>
+#include <cstdlib>
 
 namespace aced {
 
@@ -29,12 +30,17 @@ struct Token {
 
 enum class NextOp { None, Goto, Push, Pop };
 
+// A rule whose next state ace decides in JavaScript, from the text and the
+// stack. grammars/add_hooks.js puts the names in grammars.json.
+enum class Hook { None, YamlOpen, YamlFirst, YamlLine, FenceOpen, FenceLine };
+
 struct Rule {
     std::string regex;                  // original, pre-adjustment
     std::string token;
     std::vector<std::string> tokenArray;
     NextOp op = NextOp::None;
     std::string nextState;
+    Hook hook = Hook::None;
     bool merge = true;
     bool consumeLineEnd = false;
     bool hasTokenFn = false;            // grammar needed real JS; we emit defaultToken
@@ -262,9 +268,11 @@ public:
                     type = rule->token;
                 }
 
-                if (rule->op != NextOp::None) {
-                    std::string nx;
-                    switch (rule->op) {
+                std::string nx;
+                const bool hooked = rule->hook != Hook::None;
+                if (hooked) nx = runHook(rule->hook, value, line, currentState, stack);
+                if (hooked ? !nx.empty() : rule->op != NextOp::None) {
+                    if (!hooked) switch (rule->op) {
                         case NextOp::Goto: nx = rule->nextState; break;
                         case NextOp::Push:
                             if (currentState != "start" || !stack.empty()) {
@@ -274,6 +282,10 @@ public:
                             nx = rule->nextState;
                             break;
                         case NextOp::Pop:
+                            // Two entries, as push added: the state being left,
+                            // then the one to go back to. Taking one landed in
+                            // the state being left, for good.
+                            if (!stack.empty()) stack.erase(stack.begin());
                             if (!stack.empty()) { nx = stack.front(); stack.erase(stack.begin()); }
                             if (nx.empty()) nx = "start";
                             break;
@@ -340,6 +352,79 @@ public:
     }
 
 private:
+    // The state to go to, or "" to stay. The logic is ace's, from
+    // yaml_highlight_rules.js and markdown_highlight_rules.js; a number ace
+    // keeps on the stack is a string here.
+    static std::string runHook(Hook hook, const std::string& value, const std::string& line,
+                               const std::string& state, std::vector<std::string>& stack) {
+        const auto spaces = [](const std::string& s) {
+            size_t i = 0;
+            while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
+            return i;
+        };
+        const auto number = [](const std::string& s) { return std::atoi(s.c_str()); };
+        switch (hook) {
+            case Hook::None: break;
+
+            // "key: |". The block is what is indented further than the key, and
+            // the key of a list item, "- run: |", starts after its dash.
+            case Hook::YamlOpen: {
+                size_t indent = 0;
+                while (indent < line.size() && line[indent] == ' ') ++indent;
+                size_t i = indent;
+                while (i < line.size() && line[i] == '-' && i + 1 < line.size() && line[i + 1] == ' ') {
+                    size_t j = i + 1;
+                    while (j < line.size() && line[j] == ' ') ++j;
+                    if (j >= line.size() || line[j] == '|' || line[j] == '>') break;
+                    indent = i = j;
+                }
+                // "|2": two spaces are the indent, any more are text.
+                int given = 0;
+                for (char c : value)
+                    if (c >= '1' && c <= '9') { given = c - '0'; break; }
+                const std::string next = given ? "mlString" : "mlStringPre";
+                stack = {next, std::to_string(static_cast<int>(indent) + (given ? given - 1 : 0))};
+                return next;
+            }
+            case Hook::YamlFirst:
+            case Hook::YamlLine:
+                if (stack.size() < 2 || number(stack[1]) >= static_cast<int>(value.size())) {
+                    stack.clear();
+                    return "start";
+                }
+                if (hook == Hook::YamlFirst)
+                    stack[1] = std::to_string(static_cast<int>(value.size()) - 1);
+                return stack[0] = "mlString";
+
+            // "```python". Kept: how far in it is, then its marker.
+            case Hook::FenceOpen: {
+                const size_t at = spaces(value);
+                size_t end = at;
+                while (end < value.size() && value[end] == value[at]) ++end;
+                stack.insert(stack.begin(), {"githubblock",
+                                             std::to_string(at) + ":" + value.substr(at, end - at),
+                                             state});
+                return "githubblock";
+            }
+            // Closed by a line of the same marker, as long or longer, alone.
+            case Hook::FenceLine: {
+                if (stack.size() < 3) { stack.clear(); return "start"; }
+                const size_t colon = stack[1].find(':');
+                const std::string marker = stack[1].substr(colon + 1);
+                const size_t at = spaces(value);
+                size_t end = at;
+                while (end < value.size() && value[end] == marker[0]) ++end;
+                if (end - at < marker.size() || spaces(value.substr(end)) != value.size() - end
+                    || static_cast<int>(at) >= number(stack[1]) + 3)
+                    return "";
+                const std::string back = stack[2];
+                stack.erase(stack.begin(), stack.begin() + 3);
+                return back;
+            }
+        }
+        return "";
+    }
+
     const State* find(const std::string& n) const {
         auto it = states_.find(n);
         return it == states_.end() ? nullptr : it->second.get();
@@ -393,6 +478,16 @@ private:
                 if (op == "goto" && !tgt.empty()) { r.op = NextOp::Goto; r.nextState = tgt; }
                 else if (op == "push" && !tgt.empty()) { r.op = NextOp::Push; r.nextState = tgt; }
                 else if (op == "pop") { r.op = NextOp::Pop; }
+            }
+
+            if (rj.contains("hook") && rj["hook"].is_string()) {
+                const std::string h = rj["hook"].template get<std::string>();
+                r.hook = h == "yaml-open"    ? Hook::YamlOpen
+                         : h == "yaml-first" ? Hook::YamlFirst
+                         : h == "yaml-line"  ? Hook::YamlLine
+                         : h == "fence-open" ? Hook::FenceOpen
+                         : h == "fence-line" ? Hook::FenceLine
+                                             : Hook::None;
             }
 
             // capture-group count drives everything below
