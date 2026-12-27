@@ -96,8 +96,8 @@ capture group. Replace All is a single undo step.
 
 Click the markers in the gutter, or use **View → Folding**. **Fold All** and
 **Unfold All** are in the same menu. Editing inside a folded block opens it.
-115 of the 198 languages support folding, including the C-family languages,
-Python and indentation-based formats.
+119 of the 198 languages support folding, including the C-family languages,
+Python, YAML, TOML, INI and Markdown.
 
 ### Keyboard shortcuts
 

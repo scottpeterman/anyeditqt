@@ -274,6 +274,7 @@ EditorWidget::EditorWidget(QWidget *parent)
     d_->doc.addListener([this](const aced::Delta &delta) {
         d_->cache.invalidateFrom(delta.start.row);
         d_->chain.invalidateFrom(delta.start.row);
+        d_->foldSrc->invalidateFrom(delta.start.row);
         // An edit inside a collapsed fold has to open it. The alternative is a
         // buffer whose visible text no longer matches what was typed, which is
         // the one failure mode a folding editor cannot have. Undo of a delete
@@ -345,6 +346,7 @@ void EditorWidget::setText(const QString &text) {
     d_->undo->clear();
     d_->cache.invalidateAll();
     d_->chain.invalidateAll();
+    d_->foldSrc->invalidateFrom(0);
     d_->map.reset(d_->doc.lineCount());
     d_->cursor = d_->anchor = Position{0, 0};
     d_->modified = false;

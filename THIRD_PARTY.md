@@ -7,7 +7,7 @@ sets, produced by `grammars/export_modes.js`. `core/src/grammar.cpp` and
 `core/include/aced/tokenizer.h` are a port of ace's `tokenizer.js` to C++.
 
 `core/src/foldmode.cpp` ports ace's `src/mode/folding/` -- `fold_mode.js`,
-`cstyle.js`, `coffee.js` and `pythonic.js` -- covering 115 of the 198 corpus
+`cstyle.js`, `coffee.js` and `pythonic.js` -- covering 114 of the 198 corpus
 modes. `core/src/foldtable.inc` records which fold mode each mode uses,
 generated from the ace tree.
 
