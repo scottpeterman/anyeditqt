@@ -217,7 +217,11 @@ struct EditorWidget::Impl {
         return gutter - charW * 1.5;
     }
 
+    // A closed fold keeps its marker whatever has become of the header's text.
+    // Deleting the ':' of a folded def would otherwise take away the one thing
+    // that opens it.
     bool hasFoldWidget(int row) const {
+        if (!map.expanded(row)) return true;
         if (!foldMode || !foldSrc) return false;
         return foldMode->widget(*foldSrc, row) == aced::FoldWidget::Start;
     }
@@ -282,12 +286,7 @@ EditorWidget::EditorWidget(QWidget *parent)
         // every height below the edit to a guess, so the scrollbar shrank on
         // each keystroke and grew back as rows repainted.
         const int rowsMoved = static_cast<int>(delta.lines.size()) - 1;
-        if (rowsMoved > 0) {
-            if (delta.action == aced::Delta::Action::Insert)
-                d_->map.insertRows(delta.start.row + 1, rowsMoved);
-            else
-                d_->map.removeRows(delta.start.row + 1, rowsMoved);
-        }
+        if (rowsMoved > 0) syncMapRows(delta, rowsMoved);
         // Anchors have already moved by the time listeners run (document.cpp
         // updates them first), so this only has to notice which ones changed
         // row. Most edits move none and emit nothing.
@@ -514,6 +513,7 @@ void EditorWidget::setSelection(const Range &r) {
     const bool had = hasSelection();
     d_->anchor = d_->doc.clamp(r.start);
     d_->cursor = d_->doc.clamp(r.end);
+    revealRow(d_->cursor.row);   // Find Next, with the match inside a fold
     if (had != hasSelection()) Q_EMIT selectionChanged(hasSelection());
     ensureCursorVisible();
     viewport()->update();
@@ -613,7 +613,17 @@ void EditorWidget::unindentSelection() {
     viewport()->update();
 }
 
-void EditorWidget::selectAll() { setSelection({{0, 0}, d_->doc.end()}); }
+// Not setSelection(): that shows the caret's row, and selecting everything is no
+// reason to open a fold at the end of the file.
+void EditorWidget::selectAll() {
+    CursorWatch watch(this);
+    const bool had = hasSelection();
+    d_->anchor = {0, 0};
+    d_->cursor = d_->doc.end();
+    if (had != hasSelection()) Q_EMIT selectionChanged(hasSelection());
+    ensureCursorVisible();
+    viewport()->update();
+}
 
 void EditorWidget::clearSelection() {
     if (!hasSelection()) return;
@@ -628,6 +638,7 @@ void EditorWidget::setCursor(Position p) {
     const bool had = hasSelection();
     d_->cursor = d_->anchor = d_->doc.clamp(p);
     d_->goalX = -1;
+    revealRow(d_->cursor.row);
     if (had) Q_EMIT selectionChanged(false);
     Q_EMIT cursorMoved(d_->cursor.row, d_->cursor.column);
     ensureCursorVisible();
@@ -749,6 +760,15 @@ bool EditorWidget::unfoldRow(int row) {
     if (row < 0 || row >= d_->doc.lineCount()) return false;
     if (d_->map.expanded(row)) return false;
 
+    showFoldBody(row);
+    updateScrollRanges();
+    viewport()->update();
+    Q_EMIT foldsChanged();
+    return true;
+}
+
+// Show the hidden run that follows `row` and mark `row` open.
+void EditorWidget::showFoldBody(int row) {
     const int end = d_->hiddenRunEnd(row);
     d_->map.setExpanded(row, true);
     if (end > row) {
@@ -773,10 +793,52 @@ bool EditorWidget::unfoldRow(int row) {
             r = inner;
         }
     }
-    updateScrollRanges();
-    viewport()->update();
+}
+
+// An edit added or removed `rowsMoved` rows: make the map follow.
+//
+// The rule every branch here keeps is that a hidden row always sits under a
+// closed header that is on screen. Break it and the rows cannot be reached: no
+// marker opens them, and the file looks as if it had lost them.
+void EditorWidget::syncMapRows(const aced::Delta &delta, int rowsMoved) {
+    const int row = delta.start.row;
+    const bool insert = delta.action == aced::Delta::Action::Insert;
+    const auto blank = [](const std::string &t, int n) {
+        for (int i = 0; i < n && i < static_cast<int>(t.size()); ++i)
+            if (!isBlankByte(t[i])) return false;
+        return true;
+    };
+
+    // Enter in front of a line's text pushes that line down, and Backspace in
+    // front of it pulls it back up. The line takes its fold with it.
+    bool whole = blank(d_->doc.line(row), delta.start.column);
+    if (!insert) {
+        const std::string &tail = delta.lines.back();
+        whole = whole && blank(tail, static_cast<int>(tail.size()))
+                && d_->map.visible(row + rowsMoved);
+    }
+    if (whole) {
+        if (insert) d_->map.insertRows(row, rowsMoved);
+        else d_->map.removeRows(row, rowsMoved);
+        return;
+    }
+
+    if (insert) {
+        // Splitting a closed header, or Enter at its end: the new rows come
+        // between it and its body, so the body has to be shown.
+        const bool closed = !d_->map.expanded(row);
+        d_->map.insertRows(row + 1, rowsMoved);
+        if (!closed) return;
+        d_->map.setExpanded(row, true);
+        showFoldBody(row + rowsMoved);
+    } else {
+        // Joining lines across the edge of a fold. Whatever is hidden below has
+        // lost its header, or its first rows.
+        d_->map.removeRows(row + 1, rowsMoved);
+        if (d_->map.expanded(row) && d_->hiddenRunEnd(row) == row) return;
+        showFoldBody(row);
+    }
     Q_EMIT foldsChanged();
-    return true;
 }
 
 bool EditorWidget::foldEnclosing() {
@@ -1720,6 +1782,7 @@ void EditorWidget::keyPressEvent(QKeyEvent *e) {
         const bool had = hasSelection();
         d_->cursor = p;
         if (!shift) d_->anchor = p;
+        revealRow(p.row);        // Ctrl+End, with the last block folded
         if (had != hasSelection()) Q_EMIT selectionChanged(hasSelection());
         Q_EMIT cursorMoved(p.row, p.column);
         ensureCursorVisible();
