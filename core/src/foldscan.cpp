@@ -6,8 +6,8 @@
 //     in a docstring does not, ") -> int:" ends a def that opened earlier. The
 //     gutter asks for every visible row on every paint, and answering from
 //     tokens would keep the tokens of the whole file in memory.
-//   - ace's YAML and Markdown rules lose their place. After a "run: |" or a
-//     fenced block with a language, the rest of the file is one long string.
+//   - Text does not lose its place when a grammar does. YAML and Markdown were
+//     one long string after a "run: |" or a code fence when this was written.
 //   - A buffer with no grammar folds the same.
 //
 // What a row needs from above is one int, FoldSource::carry(). It is computed

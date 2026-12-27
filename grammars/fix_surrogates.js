@@ -53,6 +53,16 @@ for (const m in g) for (const s in g[m]) for (const r of g[m][s]) {
   if (f !== r.regex) { r.regex = f; uFixed++; }
 }
 
+// "[\\d-\\w]": JS reads a hyphen after a class escape as a hyphen, PCRE2 as a
+// range it cannot make, and the rule is lost. YAML's numbers were.
+let hyphens = 0;
+for (const m in g) for (const s in g[m]) for (const r of g[m][s]) {
+  if (typeof r.regex !== 'string') continue;
+  const f = r.regex.replace(/(\\[dws])-(?=[^\]])/g, '$1\\-');
+  if (f !== r.regex) { r.regex = f; hyphens++; }
+}
+console.log(`hyphens after a class escape: ${hyphens}`);
+
 let touched = 0;
 for (const m in g) for (const s in g[m]) for (const r of g[m][s]) {
   if (typeof r.regex !== 'string') continue;

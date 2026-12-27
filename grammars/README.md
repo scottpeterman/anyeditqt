@@ -10,6 +10,7 @@ Needs an ace checkout at `../ace` with `npm install` already run.
 
     node export_modes.js     # ace modes -> grammars.json
     node fix_surrogates.js   # JS regex dialect -> PCRE2 dialect
+    node add_hooks.js        # YAML blocks and Markdown fences, see the file
 
 `export_modes.js` does two non-obvious things, both load-bearing.
 
@@ -29,11 +30,11 @@ declarative modes from 76 to 153.
 diffs the two. The corpus is ace's `demo/kitchen-sink/docs/`, one real sample
 file per language.
 
-Current, against 187 modes / 9699 rows:
+Current, against 184 modes / 15653 rows (ace 2e1b351, 2026-12-27):
 
-    rows identical   : 7638/9699    78.8%
-    tokens identical : 37872/51067  74.2%
-    byte-identical   : 101/187 modes
+    rows identical   : 14808/15653  94.6%
+    tokens identical : 52094/58199  89.5%
+    byte-identical   : 127/184 modes
 
 The gap is one cluster, not a long tail: XML-family and template modes share a
 377-instance `onMatch` closure in ace's `mode/xml_util.js` that splits a tag

@@ -68,6 +68,73 @@ TEST(state_threads_across_rows) {
     CHECK(firstTypes[1].find("comment") != std::string::npos);
 }
 
+// Each row's tokens as "type:text", with the state carried from row to row.
+static std::vector<std::string> rowsOf(const char *mode, const std::string &text) {
+    const Tokenizer *tk = corpus().tokenizer(mode);
+    std::vector<std::string> out, stack;
+    std::string state = "start";
+    for (const std::string &line : aced::splitLines(text)) {
+        const auto r = tk->tokenize(line, state, stack);
+        state = r.state;
+        stack = r.stack;
+        std::string row;
+        for (const Token &t : r.tokens) row += t.type + ":" + t.value + "|";
+        out.push_back(row);
+    }
+    return out;
+}
+
+TEST(a_yaml_block_ends_where_its_indent_does) {
+    const auto r = rowsOf("yaml",
+                          "steps:\n"
+                          "  - run: |\n"           // 1
+                          "      echo a: b\n"
+                          "\n"
+                          "        deeper\n"
+                          "    if: x\n"            // 5
+                          "  - |\n"
+                          "    item\n"
+                          "  - b\n"                // 8
+                          "k: |2\n"
+                          "    two\n"
+                          "n: 12\n");              // 11
+    CHECK_EQ(r[2], std::string("indent:      |string:echo a: b|"));
+    CHECK_EQ(r[4], std::string("indent:        |string:deeper|"));
+    CHECK(r[5].find("meta.tag:if|") != std::string::npos);
+    CHECK_EQ(r[7], std::string("indent:    |string:item|"));
+    CHECK(r[8].find("string") == std::string::npos);
+    CHECK(r[10].find("string:two|") != std::string::npos);
+    CHECK_EQ(r[11], std::string("meta.tag:n|keyword::|text: |constant.numeric:12|"));
+}
+
+TEST(a_markdown_fence_ends_at_its_own_marker) {
+    const auto r = rowsOf("markdown",
+                          "````sh\n"
+                          "# no\n"                 // 1
+                          "```\n"                  // 2: shorter
+                          "~~~~\n"                 // 3: another kind
+                          "````\n"
+                          "# Yes\n"                // 5
+                          "- item\n"
+                          "  ```\n"
+                          "  x\n"
+                          "  ```\n"
+                          "- two\n");              // 10
+    for (int i = 0; i <= 4; ++i) CHECK(r[i].compare(0, 17, "support.function:") == 0);
+    CHECK(r[5].find("heading: Yes|") != std::string::npos);
+    CHECK(r[8].find("support.function:") == 0);
+    CHECK(r[10].find("markup.list:- |") == 0);
+}
+
+TEST(a_nested_state_goes_back_to_the_one_outside_it) {
+    // A comment inside a CSS rule: pushed from a state that is not "start".
+    const auto r = rowsOf("css", "a {\n/* x */\ncolor: red;\n}\nb {\n}\n");
+    CHECK(r[1].find("comment") == 0);
+    CHECK(r[2].find("comment") == std::string::npos);
+    CHECK(r[2].find("support.type:color|") == 0);
+    CHECK(r[4].find("comment") == std::string::npos);
+}
+
 TEST(keyword_table_survived_the_export) {
     const Tokenizer *tk = corpus().tokenizer("python");
     CHECK(tk != nullptr);
